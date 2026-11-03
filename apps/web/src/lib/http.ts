@@ -1,0 +1,54 @@
+const API_BASE_URL =
+  process.env.NEXT_PUBLIC_API_BASE_URL?.replace(/\/$/, '') ?? 'http://localhost:4000';
+
+let refreshPromise: Promise<boolean> | null = null;
+let redirectingToLogin = false;
+
+export async function refreshSession(): Promise<boolean> {
+  if (!refreshPromise) {
+    refreshPromise = (async () => {
+      try {
+        const res = await fetch(`${API_BASE_URL}/auth/refresh`, {
+          method: 'POST',
+          credentials: 'include',
+        });
+        return res.ok;
+      } catch {
+        return false;
+      } finally {
+        refreshPromise = null;
+      }
+    })();
+  }
+  return refreshPromise;
+}
+
+function redirectToLogin() {
+  if (redirectingToLogin || typeof window === 'undefined') return;
+  redirectingToLogin = true;
+  window.location.assign('/login');
+}
+
+const NO_REFRESH_PATHS = ['/auth/login', '/auth/refresh', '/auth/logout'];
+
+export async function apiFetch(path: string, init: RequestInit = {}, retry = true): Promise<Response> {
+  const url = `${API_BASE_URL}${path}`;
+  const res = await fetch(url, {
+    ...init,
+    credentials: 'include',
+    headers: {
+      ...(init.headers ?? {}),
+    },
+  });
+
+  const isAuthEndpoint = NO_REFRESH_PATHS.some((prefix) => path.startsWith(prefix));
+  if (res.status === 401 && !isAuthEndpoint && retry) {
+    const refreshed = await refreshSession();
+    if (refreshed) {
+      return apiFetch(path, init, false);
+    }
+    redirectToLogin();
+  }
+
+  return res;
+}

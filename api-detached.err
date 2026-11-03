@@ -1,0 +1,472 @@
+[31m[Nest] 37540  - [39m30/10/2026, 1:19:06 am [31m  ERROR[39m [38;5;3m[ExceptionsHandler] [39mPrismaClientValidationError: 
+Invalid `this.prisma.attendanceRecord.findMany()` invocation in
+C:\Users\akash\OneDrive\Desktop\HRM software\apps\api\dist\attendance\attendance.service.js:182:42
+
+  179     }
+  180 }
+  181 const [items, total] = await this.prisma.$transaction([
+→ 182     this.prisma.attendanceRecord.findMany({
+            where: {
+              organizationId: "b0c646ac-f942-4752-91d0-ecb3d393f9eb"
+            },
+            skip: 0,
+            take: "20",
+                  ~~~~
+            orderBy: [
+              {
+                date: "desc"
+              },
+              {
+                createdAt: "desc"
+              }
+            ],
+            include: {
+              employeeProfile: {
+                include: {
+                  user: {
+                    select: {
+                      firstName: true,
+                      lastName: true,
+                      email: true
+                    }
+                  },
+                  department: {
+                    select: {
+                      id: true,
+                      name: true
+                    }
+                  }
+                }
+              },
+              shift: {
+                select: {
+                  id: true,
+                  name: true,
+                  startTime: true,
+                  endTime: true
+                }
+              }
+            }
+          })
+
+Argument `take`: Invalid value provided. Expected Int, provided String.
+    at Nn (C:\Users\akash\OneDrive\Desktop\HRM software\node_modules\[4m.pnpm[24m\@prisma+client@6.19.3_prism_1d040ab5215f59f0e27ddee7f0cf082e\node_modules\[4m@prisma\client[24m\runtime\library.js:29:1363)
+    at ei.handleRequestError (C:\Users\akash\OneDrive\Desktop\HRM software\node_modules\[4m.pnpm[24m\@prisma+client@6.19.3_prism_1d040ab5215f59f0e27ddee7f0cf082e\node_modules\[4m@prisma\client[24m\runtime\library.js:121:6911)
+    at ei.handleAndLogRequestError (C:\Users\akash\OneDrive\Desktop\HRM software\node_modules\[4m.pnpm[24m\@prisma+client@6.19.3_prism_1d040ab5215f59f0e27ddee7f0cf082e\node_modules\[4m@prisma\client[24m\runtime\library.js:121:6593)
+    at ei.request (C:\Users\akash\OneDrive\Desktop\HRM software\node_modules\[4m.pnpm[24m\@prisma+client@6.19.3_prism_1d040ab5215f59f0e27ddee7f0cf082e\node_modules\[4m@prisma\client[24m\runtime\library.js:121:6300)
+    at async a (C:\Users\akash\OneDrive\Desktop\HRM software\node_modules\[4m.pnpm[24m\@prisma+client@6.19.3_prism_1d040ab5215f59f0e27ddee7f0cf082e\node_modules\[4m@prisma\client[24m\runtime\library.js:130:9551) {
+  clientVersion: [32m'6.19.3'[39m
+}
+[31m[Nest] 37540  - [39m30/10/2026, 1:19:06 am [31m  ERROR[39m [38;5;3m[ExceptionsHandler] [39mPrismaClientValidationError: 
+Invalid `this.prisma.attendanceRecord.findMany()` invocation in
+C:\Users\akash\OneDrive\Desktop\HRM software\apps\api\dist\attendance\attendance.service.js:182:42
+
+  179     }
+  180 }
+  181 const [items, total] = await this.prisma.$transaction([
+→ 182     this.prisma.attendanceRecord.findMany({
+            where: {
+              organizationId: "b0c646ac-f942-4752-91d0-ecb3d393f9eb"
+            },
+            skip: 0,
+            take: "20",
+                  ~~~~
+            orderBy: [
+              {
+                date: "desc"
+              },
+              {
+                createdAt: "desc"
+              }
+            ],
+            include: {
+              employeeProfile: {
+                include: {
+                  user: {
+                    select: {
+                      firstName: true,
+                      lastName: true,
+                      email: true
+                    }
+                  },
+                  department: {
+                    select: {
+                      id: true,
+                      name: true
+                    }
+                  }
+                }
+              },
+              shift: {
+                select: {
+                  id: true,
+                  name: true,
+                  startTime: true,
+                  endTime: true
+                }
+              }
+            }
+          })
+
+Argument `take`: Invalid value provided. Expected Int, provided String.
+    at Nn (C:\Users\akash\OneDrive\Desktop\HRM software\node_modules\[4m.pnpm[24m\@prisma+client@6.19.3_prism_1d040ab5215f59f0e27ddee7f0cf082e\node_modules\[4m@prisma\client[24m\runtime\library.js:29:1363)
+    at ei.handleRequestError (C:\Users\akash\OneDrive\Desktop\HRM software\node_modules\[4m.pnpm[24m\@prisma+client@6.19.3_prism_1d040ab5215f59f0e27ddee7f0cf082e\node_modules\[4m@prisma\client[24m\runtime\library.js:121:6911)
+    at ei.handleAndLogRequestError (C:\Users\akash\OneDrive\Desktop\HRM software\node_modules\[4m.pnpm[24m\@prisma+client@6.19.3_prism_1d040ab5215f59f0e27ddee7f0cf082e\node_modules\[4m@prisma\client[24m\runtime\library.js:121:6593)
+    at ei.request (C:\Users\akash\OneDrive\Desktop\HRM software\node_modules\[4m.pnpm[24m\@prisma+client@6.19.3_prism_1d040ab5215f59f0e27ddee7f0cf082e\node_modules\[4m@prisma\client[24m\runtime\library.js:121:6300)
+    at async a (C:\Users\akash\OneDrive\Desktop\HRM software\node_modules\[4m.pnpm[24m\@prisma+client@6.19.3_prism_1d040ab5215f59f0e27ddee7f0cf082e\node_modules\[4m@prisma\client[24m\runtime\library.js:130:9551) {
+  clientVersion: [32m'6.19.3'[39m
+}
+[31m[Nest] 37540  - [39m30/10/2026, 1:19:13 am [31m  ERROR[39m [38;5;3m[ExceptionsHandler] [39mPrismaClientValidationError: 
+Invalid `this.prisma.attendanceRecord.findMany()` invocation in
+C:\Users\akash\OneDrive\Desktop\HRM software\apps\api\dist\attendance\attendance.service.js:182:42
+
+  179     }
+  180 }
+  181 const [items, total] = await this.prisma.$transaction([
+→ 182     this.prisma.attendanceRecord.findMany({
+            where: {
+              organizationId: "b0c646ac-f942-4752-91d0-ecb3d393f9eb"
+            },
+            skip: 0,
+            take: "20",
+                  ~~~~
+            orderBy: [
+              {
+                date: "desc"
+              },
+              {
+                createdAt: "desc"
+              }
+            ],
+            include: {
+              employeeProfile: {
+                include: {
+                  user: {
+                    select: {
+                      firstName: true,
+                      lastName: true,
+                      email: true
+                    }
+                  },
+                  department: {
+                    select: {
+                      id: true,
+                      name: true
+                    }
+                  }
+                }
+              },
+              shift: {
+                select: {
+                  id: true,
+                  name: true,
+                  startTime: true,
+                  endTime: true
+                }
+              }
+            }
+          })
+
+Argument `take`: Invalid value provided. Expected Int, provided String.
+    at Nn (C:\Users\akash\OneDrive\Desktop\HRM software\node_modules\[4m.pnpm[24m\@prisma+client@6.19.3_prism_1d040ab5215f59f0e27ddee7f0cf082e\node_modules\[4m@prisma\client[24m\runtime\library.js:29:1363)
+    at ei.handleRequestError (C:\Users\akash\OneDrive\Desktop\HRM software\node_modules\[4m.pnpm[24m\@prisma+client@6.19.3_prism_1d040ab5215f59f0e27ddee7f0cf082e\node_modules\[4m@prisma\client[24m\runtime\library.js:121:6911)
+    at ei.handleAndLogRequestError (C:\Users\akash\OneDrive\Desktop\HRM software\node_modules\[4m.pnpm[24m\@prisma+client@6.19.3_prism_1d040ab5215f59f0e27ddee7f0cf082e\node_modules\[4m@prisma\client[24m\runtime\library.js:121:6593)
+    at ei.request (C:\Users\akash\OneDrive\Desktop\HRM software\node_modules\[4m.pnpm[24m\@prisma+client@6.19.3_prism_1d040ab5215f59f0e27ddee7f0cf082e\node_modules\[4m@prisma\client[24m\runtime\library.js:121:6300)
+    at async a (C:\Users\akash\OneDrive\Desktop\HRM software\node_modules\[4m.pnpm[24m\@prisma+client@6.19.3_prism_1d040ab5215f59f0e27ddee7f0cf082e\node_modules\[4m@prisma\client[24m\runtime\library.js:130:9551) {
+  clientVersion: [32m'6.19.3'[39m
+}
+[31m[Nest] 37540  - [39m30/10/2026, 1:19:13 am [31m  ERROR[39m [38;5;3m[ExceptionsHandler] [39mPrismaClientValidationError: 
+Invalid `this.prisma.attendanceRecord.findMany()` invocation in
+C:\Users\akash\OneDrive\Desktop\HRM software\apps\api\dist\attendance\attendance.service.js:182:42
+
+  179     }
+  180 }
+  181 const [items, total] = await this.prisma.$transaction([
+→ 182     this.prisma.attendanceRecord.findMany({
+            where: {
+              organizationId: "b0c646ac-f942-4752-91d0-ecb3d393f9eb"
+            },
+            skip: 0,
+            take: "20",
+                  ~~~~
+            orderBy: [
+              {
+                date: "desc"
+              },
+              {
+                createdAt: "desc"
+              }
+            ],
+            include: {
+              employeeProfile: {
+                include: {
+                  user: {
+                    select: {
+                      firstName: true,
+                      lastName: true,
+                      email: true
+                    }
+                  },
+                  department: {
+                    select: {
+                      id: true,
+                      name: true
+                    }
+                  }
+                }
+              },
+              shift: {
+                select: {
+                  id: true,
+                  name: true,
+                  startTime: true,
+                  endTime: true
+                }
+              }
+            }
+          })
+
+Argument `take`: Invalid value provided. Expected Int, provided String.
+    at Nn (C:\Users\akash\OneDrive\Desktop\HRM software\node_modules\[4m.pnpm[24m\@prisma+client@6.19.3_prism_1d040ab5215f59f0e27ddee7f0cf082e\node_modules\[4m@prisma\client[24m\runtime\library.js:29:1363)
+    at ei.handleRequestError (C:\Users\akash\OneDrive\Desktop\HRM software\node_modules\[4m.pnpm[24m\@prisma+client@6.19.3_prism_1d040ab5215f59f0e27ddee7f0cf082e\node_modules\[4m@prisma\client[24m\runtime\library.js:121:6911)
+    at ei.handleAndLogRequestError (C:\Users\akash\OneDrive\Desktop\HRM software\node_modules\[4m.pnpm[24m\@prisma+client@6.19.3_prism_1d040ab5215f59f0e27ddee7f0cf082e\node_modules\[4m@prisma\client[24m\runtime\library.js:121:6593)
+    at ei.request (C:\Users\akash\OneDrive\Desktop\HRM software\node_modules\[4m.pnpm[24m\@prisma+client@6.19.3_prism_1d040ab5215f59f0e27ddee7f0cf082e\node_modules\[4m@prisma\client[24m\runtime\library.js:121:6300)
+    at async a (C:\Users\akash\OneDrive\Desktop\HRM software\node_modules\[4m.pnpm[24m\@prisma+client@6.19.3_prism_1d040ab5215f59f0e27ddee7f0cf082e\node_modules\[4m@prisma\client[24m\runtime\library.js:130:9551) {
+  clientVersion: [32m'6.19.3'[39m
+}
+[31m[Nest] 37540  - [39m30/10/2026, 1:20:09 am [31m  ERROR[39m [38;5;3m[ExceptionsHandler] [39mPrismaClientValidationError: 
+Invalid `this.prisma.attendanceRecord.findMany()` invocation in
+C:\Users\akash\OneDrive\Desktop\HRM software\apps\api\dist\attendance\attendance.service.js:182:42
+
+  179     }
+  180 }
+  181 const [items, total] = await this.prisma.$transaction([
+→ 182     this.prisma.attendanceRecord.findMany({
+            where: {
+              organizationId: "b0c646ac-f942-4752-91d0-ecb3d393f9eb"
+            },
+            skip: 0,
+            take: "20",
+                  ~~~~
+            orderBy: [
+              {
+                date: "desc"
+              },
+              {
+                createdAt: "desc"
+              }
+            ],
+            include: {
+              employeeProfile: {
+                include: {
+                  user: {
+                    select: {
+                      firstName: true,
+                      lastName: true,
+                      email: true
+                    }
+                  },
+                  department: {
+                    select: {
+                      id: true,
+                      name: true
+                    }
+                  }
+                }
+              },
+              shift: {
+                select: {
+                  id: true,
+                  name: true,
+                  startTime: true,
+                  endTime: true
+                }
+              }
+            }
+          })
+
+Argument `take`: Invalid value provided. Expected Int, provided String.
+    at Nn (C:\Users\akash\OneDrive\Desktop\HRM software\node_modules\[4m.pnpm[24m\@prisma+client@6.19.3_prism_1d040ab5215f59f0e27ddee7f0cf082e\node_modules\[4m@prisma\client[24m\runtime\library.js:29:1363)
+    at ei.handleRequestError (C:\Users\akash\OneDrive\Desktop\HRM software\node_modules\[4m.pnpm[24m\@prisma+client@6.19.3_prism_1d040ab5215f59f0e27ddee7f0cf082e\node_modules\[4m@prisma\client[24m\runtime\library.js:121:6911)
+    at ei.handleAndLogRequestError (C:\Users\akash\OneDrive\Desktop\HRM software\node_modules\[4m.pnpm[24m\@prisma+client@6.19.3_prism_1d040ab5215f59f0e27ddee7f0cf082e\node_modules\[4m@prisma\client[24m\runtime\library.js:121:6593)
+    at ei.request (C:\Users\akash\OneDrive\Desktop\HRM software\node_modules\[4m.pnpm[24m\@prisma+client@6.19.3_prism_1d040ab5215f59f0e27ddee7f0cf082e\node_modules\[4m@prisma\client[24m\runtime\library.js:121:6300)
+    at async a (C:\Users\akash\OneDrive\Desktop\HRM software\node_modules\[4m.pnpm[24m\@prisma+client@6.19.3_prism_1d040ab5215f59f0e27ddee7f0cf082e\node_modules\[4m@prisma\client[24m\runtime\library.js:130:9551) {
+  clientVersion: [32m'6.19.3'[39m
+}
+[31m[Nest] 37540  - [39m30/10/2026, 1:20:09 am [31m  ERROR[39m [38;5;3m[ExceptionsHandler] [39mPrismaClientValidationError: 
+Invalid `this.prisma.attendanceRecord.findMany()` invocation in
+C:\Users\akash\OneDrive\Desktop\HRM software\apps\api\dist\attendance\attendance.service.js:182:42
+
+  179     }
+  180 }
+  181 const [items, total] = await this.prisma.$transaction([
+→ 182     this.prisma.attendanceRecord.findMany({
+            where: {
+              organizationId: "b0c646ac-f942-4752-91d0-ecb3d393f9eb"
+            },
+            skip: 0,
+            take: "20",
+                  ~~~~
+            orderBy: [
+              {
+                date: "desc"
+              },
+              {
+                createdAt: "desc"
+              }
+            ],
+            include: {
+              employeeProfile: {
+                include: {
+                  user: {
+                    select: {
+                      firstName: true,
+                      lastName: true,
+                      email: true
+                    }
+                  },
+                  department: {
+                    select: {
+                      id: true,
+                      name: true
+                    }
+                  }
+                }
+              },
+              shift: {
+                select: {
+                  id: true,
+                  name: true,
+                  startTime: true,
+                  endTime: true
+                }
+              }
+            }
+          })
+
+Argument `take`: Invalid value provided. Expected Int, provided String.
+    at Nn (C:\Users\akash\OneDrive\Desktop\HRM software\node_modules\[4m.pnpm[24m\@prisma+client@6.19.3_prism_1d040ab5215f59f0e27ddee7f0cf082e\node_modules\[4m@prisma\client[24m\runtime\library.js:29:1363)
+    at ei.handleRequestError (C:\Users\akash\OneDrive\Desktop\HRM software\node_modules\[4m.pnpm[24m\@prisma+client@6.19.3_prism_1d040ab5215f59f0e27ddee7f0cf082e\node_modules\[4m@prisma\client[24m\runtime\library.js:121:6911)
+    at ei.handleAndLogRequestError (C:\Users\akash\OneDrive\Desktop\HRM software\node_modules\[4m.pnpm[24m\@prisma+client@6.19.3_prism_1d040ab5215f59f0e27ddee7f0cf082e\node_modules\[4m@prisma\client[24m\runtime\library.js:121:6593)
+    at ei.request (C:\Users\akash\OneDrive\Desktop\HRM software\node_modules\[4m.pnpm[24m\@prisma+client@6.19.3_prism_1d040ab5215f59f0e27ddee7f0cf082e\node_modules\[4m@prisma\client[24m\runtime\library.js:121:6300)
+    at async a (C:\Users\akash\OneDrive\Desktop\HRM software\node_modules\[4m.pnpm[24m\@prisma+client@6.19.3_prism_1d040ab5215f59f0e27ddee7f0cf082e\node_modules\[4m@prisma\client[24m\runtime\library.js:130:9551) {
+  clientVersion: [32m'6.19.3'[39m
+}
+[31m[Nest] 37540  - [39m30/10/2026, 1:20:34 am [31m  ERROR[39m [38;5;3m[ExceptionsHandler] [39mPrismaClientValidationError: 
+Invalid `this.prisma.attendanceRecord.findMany()` invocation in
+C:\Users\akash\OneDrive\Desktop\HRM software\apps\api\dist\attendance\attendance.service.js:182:42
+
+  179     }
+  180 }
+  181 const [items, total] = await this.prisma.$transaction([
+→ 182     this.prisma.attendanceRecord.findMany({
+            where: {
+              organizationId: "b0c646ac-f942-4752-91d0-ecb3d393f9eb"
+            },
+            skip: 0,
+            take: "20",
+                  ~~~~
+            orderBy: [
+              {
+                date: "desc"
+              },
+              {
+                createdAt: "desc"
+              }
+            ],
+            include: {
+              employeeProfile: {
+                include: {
+                  user: {
+                    select: {
+                      firstName: true,
+                      lastName: true,
+                      email: true
+                    }
+                  },
+                  department: {
+                    select: {
+                      id: true,
+                      name: true
+                    }
+                  }
+                }
+              },
+              shift: {
+                select: {
+                  id: true,
+                  name: true,
+                  startTime: true,
+                  endTime: true
+                }
+              }
+            }
+          })
+
+Argument `take`: Invalid value provided. Expected Int, provided String.
+    at Nn (C:\Users\akash\OneDrive\Desktop\HRM software\node_modules\[4m.pnpm[24m\@prisma+client@6.19.3_prism_1d040ab5215f59f0e27ddee7f0cf082e\node_modules\[4m@prisma\client[24m\runtime\library.js:29:1363)
+    at ei.handleRequestError (C:\Users\akash\OneDrive\Desktop\HRM software\node_modules\[4m.pnpm[24m\@prisma+client@6.19.3_prism_1d040ab5215f59f0e27ddee7f0cf082e\node_modules\[4m@prisma\client[24m\runtime\library.js:121:6911)
+    at ei.handleAndLogRequestError (C:\Users\akash\OneDrive\Desktop\HRM software\node_modules\[4m.pnpm[24m\@prisma+client@6.19.3_prism_1d040ab5215f59f0e27ddee7f0cf082e\node_modules\[4m@prisma\client[24m\runtime\library.js:121:6593)
+    at ei.request (C:\Users\akash\OneDrive\Desktop\HRM software\node_modules\[4m.pnpm[24m\@prisma+client@6.19.3_prism_1d040ab5215f59f0e27ddee7f0cf082e\node_modules\[4m@prisma\client[24m\runtime\library.js:121:6300)
+    at async a (C:\Users\akash\OneDrive\Desktop\HRM software\node_modules\[4m.pnpm[24m\@prisma+client@6.19.3_prism_1d040ab5215f59f0e27ddee7f0cf082e\node_modules\[4m@prisma\client[24m\runtime\library.js:130:9551) {
+  clientVersion: [32m'6.19.3'[39m
+}
+[31m[Nest] 37540  - [39m30/10/2026, 1:20:34 am [31m  ERROR[39m [38;5;3m[ExceptionsHandler] [39mPrismaClientValidationError: 
+Invalid `this.prisma.attendanceRecord.findMany()` invocation in
+C:\Users\akash\OneDrive\Desktop\HRM software\apps\api\dist\attendance\attendance.service.js:182:42
+
+  179     }
+  180 }
+  181 const [items, total] = await this.prisma.$transaction([
+→ 182     this.prisma.attendanceRecord.findMany({
+            where: {
+              organizationId: "b0c646ac-f942-4752-91d0-ecb3d393f9eb"
+            },
+            skip: 0,
+            take: "20",
+                  ~~~~
+            orderBy: [
+              {
+                date: "desc"
+              },
+              {
+                createdAt: "desc"
+              }
+            ],
+            include: {
+              employeeProfile: {
+                include: {
+                  user: {
+                    select: {
+                      firstName: true,
+                      lastName: true,
+                      email: true
+                    }
+                  },
+                  department: {
+                    select: {
+                      id: true,
+                      name: true
+                    }
+                  }
+                }
+              },
+              shift: {
+                select: {
+                  id: true,
+                  name: true,
+                  startTime: true,
+                  endTime: true
+                }
+              }
+            }
+          })
+
+Argument `take`: Invalid value provided. Expected Int, provided String.
+    at Nn (C:\Users\akash\OneDrive\Desktop\HRM software\node_modules\[4m.pnpm[24m\@prisma+client@6.19.3_prism_1d040ab5215f59f0e27ddee7f0cf082e\node_modules\[4m@prisma\client[24m\runtime\library.js:29:1363)
+    at ei.handleRequestError (C:\Users\akash\OneDrive\Desktop\HRM software\node_modules\[4m.pnpm[24m\@prisma+client@6.19.3_prism_1d040ab5215f59f0e27ddee7f0cf082e\node_modules\[4m@prisma\client[24m\runtime\library.js:121:6911)
+    at ei.handleAndLogRequestError (C:\Users\akash\OneDrive\Desktop\HRM software\node_modules\[4m.pnpm[24m\@prisma+client@6.19.3_prism_1d040ab5215f59f0e27ddee7f0cf082e\node_modules\[4m@prisma\client[24m\runtime\library.js:121:6593)
+    at ei.request (C:\Users\akash\OneDrive\Desktop\HRM software\node_modules\[4m.pnpm[24m\@prisma+client@6.19.3_prism_1d040ab5215f59f0e27ddee7f0cf082e\node_modules\[4m@prisma\client[24m\runtime\library.js:121:6300)
+    at async a (C:\Users\akash\OneDrive\Desktop\HRM software\node_modules\[4m.pnpm[24m\@prisma+client@6.19.3_prism_1d040ab5215f59f0e27ddee7f0cf082e\node_modules\[4m@prisma\client[24m\runtime\library.js:130:9551) {
+  clientVersion: [32m'6.19.3'[39m
+}

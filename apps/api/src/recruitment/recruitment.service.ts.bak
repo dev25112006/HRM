@@ -1,0 +1,511 @@
+import { Injectable, NotFoundException, BadRequestException, ForbiddenException } from '@nestjs/common';
+import { PrismaService } from '../prisma/prisma.service';
+import { CreateJobOpeningDto, UpdateJobOpeningDto, JobQueryDto } from './dtos';
+import { Candidate, JobOpening, JobApplication } from '@prisma/client';
+
+@Injectable()
+export class RecruitmentService {
+  constructor(private readonly prisma: PrismaService) {}
+
+  private getOrgId(user: any): string {
+    if (!user.orgId) throw new ForbiddenException('No organization context');
+    return user.orgId;
+  }
+// --- Job Opening ---
+
+  async createJobOpening(user: any, dto: CreateJobOpeningDto) {
+    const orgId = this.getOrgId(user);
+    return this.prisma.jobOpening.create({
+      data: {
+        organizationId: orgId,
+        title: dto.title,
+        description: dto.description,
+        location: dto.location,
+        departmentId: dto.departmentId,
+        designationId: dto.designationId,
+        vacancyCount: dto.vacancyCount ?? 1,
+        hireBy: dto.hireBy,
+        status: dto.status ?? 'PENDING',
+        isPublished: dto.isPublished ?? false,
+        isArchived: false,
+      },
+      include: {
+        organization: { select: { id: true, name: true } },
+        department: { select: { id: true, name: true } },
+        designation: { select: { id: true, name: true } },
+      },
+    });
+  }
+
+// --- Candidate ---
+
+  async createCandidate(user: any, data: any) {
+    const orgId = this.getOrgId(user);
+    return this.prisma.candidate.create({
+      data: {
+        organizationId: orgId,
+        firstName: data.firstName,
+        lastName: data.lastName,
+        email: data.email,
+        phone: data.phone,
+        source: data.source,
+        sourceReference: data.sourceReference,
+        currentTitle: data.currentTitle,
+        currentCompany: data.currentCompany,
+        currentSalary: data.currentSalary,
+        experienceYears: data.experienceYears,
+        noticePeriod: data.noticePeriod,
+        skills: data.skills ?? [],
+        education: data.education,
+        isActive: data.isActive ?? true,
+      },
+    });
+  }
+
+  async findCandidates(user: any, query: any) {
+    const orgId = this.getOrgId(user);
+    const page = query.page ?? 1;
+    const pageSize = query.pageSize ?? 20;
+    const skip = (page - 1) * pageSize;
+
+    const where: any = {
+      organizationId: orgId,
+      ...(query.isActive !== undefined && { isActive: query.isActive }),
+    };
+// --- Job Application ---
+
+  async applyCandidate(user: any, candidateId: string, jobOpeningId: string) {
+    const orgId = this.getOrgId(user);
+
+    // Check for duplicate application
+    const existing = await this.prisma.jobApplication.findFirst({
+      where: {
+        candidateId,
+        jobOpeningId,
+        deletedAt: null,
+      },
+    });
+    if (existing) {
+      throw new BadRequestException('Candidate has already applied for this job');
+    }
+
+    return this.prisma.jobApplication.create({
+      data: {
+        candidateId,
+        jobOpeningId,
+        organizationId: orgId,
+        stage: 'APPLIED',
+        appliedAt: new Date(),
+      },
+      include: {
+        candidate: { select: { id: true, firstName: true, lastName: true, email: true } },
+        jobOpening: { select: { id: true, title: true } },
+      },
+    });
+  }
+
+  async findApplications(user: any, query: any) {
+    const orgId = this.getOrgId(user);
+    const page = query.page ?? 1;
+// --- Interview ---
+    const pageSize = query.pageSize ?? 20;
+    const skip = (page - 1) * pageSize;
+
+    const where: any = {
+      organizationId: orgId,
+      ...(query.stage && { stage: query.stage }),
+      ...(query.candidateId && { candidateId: query.candidateId }),
+      ...(query.jobOpeningId && { jobOpeningId: query.jobOpeningId }),
+    };
+
+    const [items, total] = await this.prisma.$transaction([
+      this.prisma.jobApplication.findMany({
+        where,
+        skip,
+        take: pageSize,
+        orderBy: { movedAt: 'desc', appliedAt: 'desc' },
+        include: {
+          candidate: { select: { id: true, firstName: true, lastName: true, email: true } },
+          jobOpening: { select: { id: true, title: true } },
+          recruiter: { select: { id: true, firstName: true, lastName: true, email: true } },
+        },
+      }),
+      this.prisma.jobApplication.count({ where }),
+    ]);
+
+    return { items, total, page, pageSize };
+  }
+
+  async findApplication(user: any, id: string) {
+    const orgId = this.getOrgId(user);
+    const application = await this.prisma.jobApplication.findFirst({
+      where: { id, organizationId: orgId },
+      include: {
+        candidate: { select: { id: true, firstName: true, lastName: true, email: true, phone: true } },
+        jobOpening: { select: { id: true, title: true, description: true } },
+        recruiter: { select: { id: true, firstName: true, lastName: true, email: true } },
+      },
+    });
+    if (!application) throw new NotFoundException('Application not found');
+    return application;
+  }
+
+  async updateApplicationStage(user: any, id: string, stage: string, recruiterId?: string) {
+    const orgId = this.getOrgId(user);
+    const application = await this.prisma.jobApplication.findFirst({
+      where: { id, organizationId: orgId },
+    });
+    if (!application) throw new NotFoundException('Application not found');
+
+    const validStages = [
+      'APPLIED', 'SCREENING', 'SHORTLISTED', 'INTERVIEW', 
+      'SELECTED', 'OFFER_RELEASED', 'HIRED', 'REJECTED', 'WITHDRAWN'
+    ];
+    if (!validStages.includes(stage)) {
+      throw new BadRequestException('Invalid stage');
+    }
+
+    return this.prisma.jobApplication.update({
+      where: { id },
+      data: { stage, movedAt: new Date(), recruiterId },
+    });
+  }
+
+  async rejectApplication(user: any, id: string, rejectionReason: string) {
+    const orgId = this.getOrgId(user);
+    return this.prisma.jobApplication.update({
+      where: { id },
+      data: { stage: 'REJECTED', rejectionReason },
+    });
+  }
+
+  async withdrawApplication(user: any, id: string) {
+    const orgId = this.getOrgId(user);
+    return this.prisma.jobApplication.update({
+      where: { id },
+      data: { stage: 'WITHDRAWN' },
+    });
+  }
+
+    if (query.search) {
+      where.OR = [
+        { firstName: { contains: query.search, mode: 'insensitive' } },
+        { lastName: { contains: query.search, mode: 'insensitive' } },
+        { email: { contains: query.search, mode: 'insensitive' } },
+      ];
+    }
+
+    const [items, total] = await this.prisma.$transaction([
+      this.prisma.candidate.findMany({
+        where,
+        skip,
+        take: pageSize,
+        orderBy: { createdAt: 'desc' },
+      }),
+      this.prisma.candidate.count({ where }),
+    ]);
+
+    return { items, total, page, pageSize };
+  }
+
+  async findCandidate(user: any, id: string) {
+    const orgId = this.getOrgId(user);
+    const candidate = await this.prisma.candidate.findFirst({
+      where: { id, organizationId: orgId },
+    });
+    if (!candidate) throw new NotFoundException('Candidate not found');
+    return candidate;
+  }
+
+  async updateCandidate(user: any, id: string, data: any) {
+    const orgId = this.getOrgId(user);
+    const candidate = await this.prisma.candidate.findFirst({
+      where: { id, organizationId: orgId },
+    });
+    if (!candidate) throw new NotFoundException('Candidate not found');
+
+    return this.prisma.candidate.update({
+      where: { id },
+      data: {
+        firstName: data.firstName ?? candidate.firstName,
+        lastName: data.lastName ?? candidate.lastName,
+        email: data.email ?? candidate.email,
+        phone: data.phone ?? candidate.phone,
+        source: data.source ?? candidate.source,
+        sourceReference: data.sourceReference ?? candidate.sourceReference,
+        currentTitle: data.currentTitle ?? candidate.currentTitle,
+        currentCompany: data.currentCompany ?? candidate.currentCompany,
+        currentSalary: data.currentSalary ?? candidate.currentSalary,
+        experienceYears: data.experienceYears ?? candidate.experienceYears,
+        noticePeriod: data.noticePeriod ?? candidate.noticePeriod,
+        skills: data.skills ?? candidate.skills,
+        education: data.education ?? candidate.education,
+        isActive: data.isActive ?? candidate.isActive,
+      },
+    });
+  }
+  async findJobOpenings(user: any, query: JobQueryDto) {
+    const orgId = this.getOrgId(user);
+    const page = query.page ?? 1;
+    const pageSize = query.pageSize ?? 20;
+    const skip = (page - 1) * pageSize;
+
+    const where: any = {
+      organizationId: orgId,
+      ...(query.isPublished !== undefined && { isPublished: query.isPublished }),
+      ...(query.isArchived !== undefined && { isArchived: query.isArchived }),
+    };
+
+    if (query.search) {
+      where.OR = [
+        { title: { contains: query.search, mode: 'insensitive' } },
+        { description: { contains: query.search, mode: 'insensitive' } },
+      ];
+    }
+
+    if (query.status) {
+      where.status = query.status;
+    }
+
+    const [items, total] = await this.prisma.$transaction([
+      this.prisma.jobOpening.findMany({
+        where,
+        skip,
+        take: pageSize,
+        orderBy: { createdAt: 'desc' },
+        include: {
+          department: { select: { id: true, name: true } },
+          designation: { select: { id: true, name: true } },
+        },
+      }),
+      this.prisma.jobOpening.count({ where }),
+    ]);
+
+    return { items, total, page, pageSize };
+  }
+
+  async findJobOpening(user: any, id: string) {
+    const orgId = this.getOrgId(user);
+    const opening = await this.prisma.jobOpening.findFirst({
+      where: { id, organizationId: orgId },
+      include: {
+        organization: { select: { id: true, name: true } },
+        department: { select: { id: true, name: true } },
+        designation: { select: { id: true, name: true } },
+        applications: {
+          where: { deletedAt: null },
+          include: { candidate: { select: { id: true, firstName: true, lastName: true } } },
+        },
+      },
+    });
+    if (!opening) throw new NotFoundException('Job opening not found');
+    return opening;
+  }
+
+  async updateJobOpening(user: any, id: string, dto: UpdateJobOpeningDto) {
+    const orgId = this.getOrgId(user);
+    const opening = await this.prisma.jobOpening.findFirst({
+      where: { id, organizationId: orgId },
+    });
+    if (!opening) throw new NotFoundException('Job opening not found');
+
+    return this.prisma.jobOpening.update({
+      where: { id },
+      data: {
+        title: dto.title ?? opening.title,
+        description: dto.description ?? opening.description,
+        location: dto.location ?? opening.location,
+        departmentId: dto.departmentId ?? opening.departmentId,
+        designationId: dto.designationId ?? opening.designationId,
+        vacancyCount: dto.vacancyCount ?? opening.vacancyCount,
+        hireBy: dto.hireBy ?? opening.hireBy,
+        status: dto.status ?? opening.status,
+        isPublished: dto.isPublished ?? opening.isPublished,
+      },
+      include: {
+        organization: { select: { id: true, name: true } },
+        department: { select: { id: true, name: true } },
+        designation: { select: { id: true, name: true } },
+      },
+    });
+  }
+
+  async deleteJobOpening(user: any, id: string) {
+    const orgId = this.getOrgId(user);
+    const opening = await this.prisma.jobOpening.findFirst({
+      where: { id, organizationId: orgId },
+    });
+    if (!opening) throw new NotFoundException('Job opening not found');
+
+    // Soft archive
+    return this.prisma.jobOpening.update({
+      where: { id },
+      data: { isArchived: true },
+    });
+  }
+// --- Interview ---
+
+  async scheduleInterview(user: any, data: any) {
+    const orgId = this.getOrgId(user);
+    return this.prisma.interview.create({
+      data: {
+        organizationId: orgId,
+        jobOpeningId: data.jobOpeningId,
+        applicationId: data.applicationId,
+        candidateId: data.candidateId,
+        title: data.title,
+        description: data.description,
+        round: data.round ?? 1,
+        scheduledAt: data.scheduledAt,
+        mode: data.mode,
+        locationOrLink: data.locationOrLink,
+        interviewerIds: data.interviewerIds ?? [],
+        status: 'SCHEDULED',
+      },
+    });
+  }
+
+  async findInterviews(user: any, query: any) {
+    const orgId = this.getOrgId(user);
+    const page = query.page ?? 1;
+    const pageSize = query.pageSize ?? 20;
+    const skip = (page - 1) * pageSize;
+
+    const where: any = {
+      organizationId: orgId,
+      ...(query.status && { status: query.status }),
+      ...(query.candidateId && { candidateId: query.candidateId }),
+      ...(query.jobOpeningId && { jobOpeningId: query.jobOpeningId }),
+    };
+
+    const [items, total] = await this.prisma.$transaction([
+      this.prisma.interview.findMany({
+        where,
+        skip,
+        take: pageSize,
+        orderBy: { scheduledAt: 'desc' },
+        include: {
+          jobOpening: { select: { id: true, title: true } },
+          candidate: { select: { id: true, firstName: true, lastName: true } },
+          interviewFeedback: {
+            where: { raterId: query.raterId },
+            include: { rater: { select: { id: true, firstName: true, lastName: true } } },
+          },
+        },
+      }),
+      this.prisma.interview.count({ where }),
+    ]);
+
+    return { items, total, page, pageSize };
+  }
+
+  async findInterview(user: any, id: string) {
+    const orgId = this.getOrgId(user);
+    const interview = await this.prisma.interview.findFirst({
+      where: { id, organizationId: orgId },
+      include: {
+        jobOpening: { select: { id: true, title: true } },
+        candidate: { select: { id: true, firstName: true, lastName: true } },
+        application: { include: { candidate: { select: { id: true, firstName: true, lastName: true } } } },
+        interviewFeedback: {
+          include: { rater: { select: { id: true, firstName: true, lastName: true } } },
+        },
+      },
+    });
+    if (!interview) throw new NotFoundException('Interview not found');
+    return interview;
+  }
+
+  async updateInterview(user: any, id: string, data: any) {
+    const orgId = this.getOrgId(user);
+    return this.prisma.interview.update({
+      where: { id },
+      data: {
+        title: data.title,
+        description: data.description,
+        round: data.round,
+        scheduledAt: data.scheduledAt,
+        mode: data.mode,
+        locationOrLink: data.locationOrLink,
+        interviewerIds: data.interviewerIds,
+        status: data.status,
+      },
+    });
+  }
+
+  async cancelInterview(user: any, id: string) {
+    const orgId = this.getOrgId(user);
+    return this.prisma.interview.update({
+      where: { id },
+      data: { status: 'CANCELLED' },
+    });
+  }
+
+  async addInterviewFeedback(user: any, data: any) {
+    const orgId = this.getOrgId(user);
+    return this.prisma.interviewFeedback.create({
+      data: {
+        organizationId: orgId,
+        interviewId: data.interviewId,
+        raterId: data.raterId,
+        rating: data.rating,
+        feedback: data.feedback,
+        strengths: data.strengths,
+        areasForImprovement: data.areasForImprovement,
+        results: data.results,
+      },
+    });
+  }
+
+  async getInterviewFeedback(user: any, interviewId: string) {
+    const orgId = this.getOrgId(user);
+    return this.prisma.interviewFeedback.findMany({
+      where: { interviewId },
+      include: { rater: { select: { id: true, firstName: true, lastName: true, email: true } } },
+    });
+  }
+async convertToEmployee(user: any, offerId: string) {
+    const orgId = this.getOrgId(user);
+    const offer = await this.findOffer(user, offerId);
+
+    if (offer.status !== 'ACCEPTED') {
+      throw new BadRequestException('Offer must be accepted before conversion');
+    }
+
+    // Check if employee already exists for this candidate
+    const existingEmployee = await this.prisma.employeeProfile.findFirst({
+      where: { candidateId: offer.candidateId },
+    });
+    if (existingEmployee) {
+      throw new BadRequestException('Employee already exists for this candidate');
+    }
+
+    const hireDate = offer.joiningDate;
+
+    const employeeProfile = await this.prisma.employeeProfile.create({
+      data: {
+        userId: offer.candidateId,
+        organizationId: orgId,
+        employeeId: `EMP-${Math.random().toString(36).substr(2, 8).toUpperCase()}`,
+        branchId: offer.jobOpening?.branchId,
+        departmentId: offer.jobOpening?.departmentId,
+        designationId: offer.designation,
+        employmentType: 'FULL_TIME',
+        employmentStatus: 'ACTIVE',
+        hireDate,
+      },
+    });
+
+    // Mark application as hired
+    await this.prisma.jobApplication.updateMany({
+      where: {
+        candidateId: offer.candidateId,
+        jobOpeningId: offer.jobOpeningId,
+        stage: 'OFFER_RELEASED',
+      },
+      data: { stage: 'HIRED' },
+    });
+
+    return { employeeProfile, offer };
+  }
+}

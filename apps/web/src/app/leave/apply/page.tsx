@@ -1,0 +1,125 @@
+'use client';
+
+import { useEffect, useState } from 'react';
+import { Button } from '@/components/ui/Button';
+import { fetchEmployees } from '@/lib/employees';
+import { fetchMe } from '@/lib/auth';
+import * as L from '@/lib/leave';
+
+export default function ApplyLeavePage() {
+  const [leaveTypes, setLeaveTypes] = useState<L.LeaveType[]>([]);
+  const [leaveTypeId, setLeaveTypeId] = useState('');
+  const [startDate, setStartDate] = useState('');
+  const [endDate, setEndDate] = useState('');
+  const [halfDay, setHalfDay] = useState(false);
+  const [halfDayPeriod, setHalfDayPeriod] = useState('FULL_DAY');
+  const [reason, setReason] = useState('');
+  const [employeeId, setEmployeeId] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [success, setSuccess] = useState<string | null>(null);
+
+  useEffect(() => {
+    (async () => {
+      try {
+        const me = await fetchMe();
+        const emps = await fetchEmployees({ search: me.email, pageSize: 5 });
+        const emp = emps.data.find((e) => e.user.email === me.email);
+        if (emp) setEmployeeId(emp.id);
+        const types = await L.fetchLeaveTypes({ activeOnly: true, pageSize: 100 });
+        setLeaveTypes(types.data);
+        if (types.data.length && types.data[0]) setLeaveTypeId(types.data[0].id);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Failed to load');
+      } finally {
+        setLoading(false);
+      }
+    })();
+  }, []);
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setSuccess(null);
+    if (!leaveTypeId || !startDate || !reason.trim()) {
+      setError('Leave type, start date and reason are required.');
+      return;
+    }
+    const end = halfDay ? startDate : endDate;
+    if (!halfDay && endDate < startDate) {
+      setError('End date must be on or after start date.');
+      return;
+    }
+    setSubmitting(true);
+    try {
+      await L.createApplication({
+        employeeId: employeeId || undefined,
+        leaveTypeId,
+        startDate,
+        endDate: end,
+        halfDayPeriod: halfDay ? halfDayPeriod : 'FULL_DAY',
+        reason: reason.trim(),
+      });
+      setSuccess('Leave application submitted successfully.');
+      setReason('');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Submission failed');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  if (loading) return <div className="px-4 py-8 text-sm text-slate-500">Loading…</div>;
+
+  return (
+    <div className="mx-auto max-w-2xl space-y-6">
+      <div>
+        <h1 className="text-2xl font-semibold tracking-tight text-slate-900">Apply for leave</h1>
+        <p className="mt-1 text-sm text-slate-500">Submit a leave request for approval.</p>
+      </div>
+      {error && <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">{error}</div>}
+      {success && <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-700">{success}</div>}
+      <form onSubmit={submit} className="space-y-4 rounded-xl border border-slate-200 bg-white p-6 shadow-card">
+        <div>
+          <label className="mb-1 block text-sm font-medium text-slate-700">Leave type</label>
+          <select value={leaveTypeId} onChange={(e) => setLeaveTypeId(e.target.value)} className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm">
+            {leaveTypes.map((t) => <option key={t.id} value={t.id}>{t.name} ({t.code})</option>)}
+          </select>
+        </div>
+        <div className="grid gap-4 sm:grid-cols-2">
+          <div>
+            <label className="mb-1 block text-sm font-medium text-slate-700">Start date</label>
+            <input type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm" required />
+          </div>
+          {!halfDay && (
+            <div>
+              <label className="mb-1 block text-sm font-medium text-slate-700">End date</label>
+              <input type="date" value={endDate} onChange={(e) => setEndDate(e.target.value)} className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm" required />
+            </div>
+          )}
+        </div>
+        <div>
+          <label className="inline-flex items-center gap-2 text-sm text-slate-700">
+            <input type="checkbox" checked={halfDay} onChange={(e) => { setHalfDay(e.target.checked); if (e.target.checked) setHalfDayPeriod('FIRST_HALF'); }} />
+            Half-day request
+          </label>
+        </div>
+        {halfDay && (
+          <div>
+            <label className="mb-1 block text-sm font-medium text-slate-700">Half-day period</label>
+            <select value={halfDayPeriod} onChange={(e) => setHalfDayPeriod(e.target.value)} className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm">
+              <option value="FIRST_HALF">First half</option>
+              <option value="SECOND_HALF">Second half</option>
+            </select>
+          </div>
+        )}
+        <div>
+          <label className="mb-1 block text-sm font-medium text-slate-700">Reason</label>
+          <textarea value={reason} onChange={(e) => setReason(e.target.value)} rows={4} className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm" required />
+        </div>
+        <Button type="submit" disabled={submitting}>{submitting ? 'Submitting…' : 'Submit application'}</Button>
+      </form>
+    </div>
+  );
+}

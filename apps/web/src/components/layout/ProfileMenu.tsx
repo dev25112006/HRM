@@ -1,0 +1,105 @@
+'use client';
+
+import { useEffect, useRef, useState } from 'react';
+
+import Link from 'next/link';
+import { AuthUser } from '@/lib/auth';
+import { IconUser, IconChevronDown, IconLogOut, IconMail } from '@/components/ui/icons';
+
+export function ProfileMenu({ user, onLogout }: { user?: AuthUser | null; onLogout?: () => void }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+
+  const displayName = user
+    ? user.firstName
+      ? `${user.firstName} ${user.lastName}`.trim()
+      : user.email.split('@')[0] ?? 'Guest'
+    : 'Guest';
+  const email = user?.email ?? '';
+  const role = user ? user.role ?? 'Member' : 'Guest';
+  const organization = user?.organization;
+
+  useEffect(() => {
+    if (!open) return;
+    const handler = (event: MouseEvent) => {
+      if (ref.current && !ref.current.contains(event.target as Node)) {
+        setOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handler);
+    return () => document.removeEventListener('mousedown', handler);
+  }, [open]);
+
+  const initials = displayName
+    .split(' ')
+    .map((part) => part.charAt(0))
+    .join('')
+    .slice(0, 2)
+    .toUpperCase();
+
+  return (
+    <div className="relative" ref={ref} aria-label="User profile">
+      <button
+        type="button"
+        className="flex items-center gap-2 rounded-lg px-1.5 py-1 text-sm text-foreground transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-primary/40"
+        aria-expanded={open}
+        aria-haspopup="menu"
+        onClick={() => setOpen((prev) => !prev)}
+      >
+        <span className="flex h-8 w-8 items-center justify-center rounded-full bg-primary text-xs font-semibold text-white">
+          {initials}
+        </span>
+        <span className="hidden max-w-[140px] truncate sm:inline font-medium">{displayName}</span>
+        <span className="hidden rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground sm:inline">
+          {role}
+        </span>
+        <IconChevronDown className={`h-4 w-4 text-slate-400 transition-transform ${open ? 'rotate-180' : ''}`} aria-hidden="true" />
+      </button>
+
+      {open && (
+        <div className="absolute right-0 z-40 mt-2 w-64 animate-fade-in rounded-xl border border-border bg-card p-1 shadow-dropdown">
+          <div className="px-3 py-2.5">
+            <p className="truncate text-sm font-semibold text-foreground">{displayName}</p>
+            {email && <p className="truncate text-xs text-muted-foreground">{email}</p>}
+            {organization && (
+              <p className="truncate text-xs text-muted-foreground">{organization.name}</p>
+            )}
+            <p className="truncate text-[11px] font-medium text-muted-foreground">{role}</p>
+          </div>
+          <div className="my-1 h-px bg-muted" />
+          <div className="py-1" role="menu">
+            <Link
+              href="/profile"
+              className="flex w-full items-center gap-3 rounded-lg px-3 py-2 text-sm text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+              onClick={() => setOpen(false)}
+            >
+              <IconUser className="h-4 w-4 shrink-0" aria-hidden="true" />
+              Profile
+            </Link>
+            <Link
+              href="/settings"
+              className="flex w-full items-center gap-3 rounded-lg px-3 py-2 text-sm text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+              onClick={() => setOpen(false)}
+            >
+              <IconMail className="h-4 w-4 shrink-0" aria-hidden="true" />
+              Settings
+            </Link>
+            <div className="my-1 h-px bg-muted" />
+            <button
+              type="button"
+              onClick={() => {
+                setOpen(false);
+                onLogout?.();
+              }}
+              className="flex w-full items-center gap-3 rounded-lg px-3 py-2 text-sm text-red-600 transition-colors hover:bg-red-50 hover:text-red-700"
+            >
+              <IconLogOut className="h-4 w-4 shrink-0" aria-hidden="true" />
+              Sign out
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+

@@ -1,0 +1,226 @@
+import { Controller, Get, Patch, Post, Param, Body, Req, Query, UseGuards, ParseUUIDPipe } from '@nestjs/common';
+import { Public } from '../auth/decorators/public.decorator';
+import { PlatformGuard } from './platform.guard';
+import { PlatformPermissions } from './platform.decorator';
+import { UpdateOrganizationStatusDto } from './dto/update-organization-status.dto';
+import { CreatePlatformAdminInvitationDto, RevokePlatformAdminInvitationDto, ValidatePlatformAdminInvitationDto, AcceptPlatformAdminInvitationDto } from './dto/platform-admin-invitation.dto';
+import { UpdatePlatformUserDto, UpdatePlatformUserStatusDto } from './dto/platform-user.dto';
+import { PlatformService } from './platform.service';
+import { ProvisionOrganizationDto, CreateInvitationDto, AcceptInvitationDto, RevokeInvitationDto, PublicDemoRequestDto, CreateSubscriptionPlanDto, UpdateSubscriptionPlanDto, AssignSubscriptionDto, UpdateSubscriptionStatusDto } from './dto/phase6c.dto';
+import { AuthenticatedRequest } from '../auth/auth.types';
+import { JwtPayload } from '../auth/crypto';
+
+@Controller('platform')
+@UseGuards(PlatformGuard)
+export class PlatformController {
+  constructor(private readonly service: PlatformService) {}
+
+  @Get('organizations')
+  @PlatformPermissions('platform.tenants.view')
+  listOrganizations(@Req() req: AuthenticatedRequest) {
+    return this.service.listOrganizations(req.user as JwtPayload);
+  }
+
+  @Get('organizations/:id')
+  @PlatformPermissions('platform.tenants.view')
+  getOrganization(@Req() req: AuthenticatedRequest, @Param('id', ParseUUIDPipe) id: string) {
+    return this.service.getOrganization(req.user as JwtPayload, id);
+  }
+
+  @Patch('organizations/:id/status')
+  @PlatformPermissions('platform.tenants.manage')
+  updateOrganizationStatus(
+    @Req() req: AuthenticatedRequest,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: UpdateOrganizationStatusDto,
+  ) {
+    return this.service.updateOrganizationStatus(req.user as JwtPayload, id, dto.status);
+  }
+
+  @Get('me')
+  @PlatformPermissions('platform.tenants.view')
+  getPlatformMe(@Req() req: AuthenticatedRequest) {
+    return this.service.getPlatformMe(req.user as JwtPayload);
+  }
+
+  @Get('overview')
+  @PlatformPermissions('platform.tenants.view')
+  getOverview(@Req() req: AuthenticatedRequest) {
+    return this.service.getOverview(req.user as JwtPayload);
+  }
+
+  @Get('audit-logs')
+  @PlatformPermissions('platform.tenants.view')
+  listAuditLogs(@Req() req: AuthenticatedRequest, @Query() query: any) {
+    return this.service.listAuditLogs(req.user as JwtPayload, query);
+  }
+
+  // ---- Provisioning ----
+  @Post('organizations/provision')
+  @PlatformPermissions('platform.tenants.manage')
+  provisionOrganization(@Req() req: AuthenticatedRequest, @Body() dto: ProvisionOrganizationDto) {
+    return this.service.provisionOrganization(req.user as JwtPayload, dto);
+  }
+
+  // ---- Invitations ----
+  @Post('invitations')
+  @PlatformPermissions('platform.tenants.manage')
+  createInvitation(@Req() req: AuthenticatedRequest, @Body() dto: CreateInvitationDto) {
+    return this.service.createInvitation(req.user as JwtPayload, dto);
+  }
+
+  @Get('invitations')
+  @PlatformPermissions('platform.tenants.view')
+  listInvitations(@Req() req: AuthenticatedRequest, @Query('organizationId') organizationId?: string) {
+    return this.service.listInvitations(req.user as JwtPayload, organizationId);
+  }
+
+  @Post('invitations/:id/revoke')
+  @PlatformPermissions('platform.tenants.manage')
+  revokeInvitation(@Req() req: AuthenticatedRequest, @Param('id', ParseUUIDPipe) id: string, @Body() dto: RevokeInvitationDto) {
+    return this.service.revokeInvitation(req.user as JwtPayload, id, dto.reason);
+  }
+
+  @Post('invitations/accept')
+  @Public()
+  acceptInvitation(@Body() dto: AcceptInvitationDto) {
+    return this.service.acceptInvitation(dto);
+  }
+
+  // ---- Demo requests ----
+  @Post('demo-requests')
+  @Public()
+  createDemoRequest(@Body() dto: PublicDemoRequestDto, @Req() req: any) {
+    return this.service.createDemoRequest(dto, req.ip, req.headers?.['user-agent']);
+  }
+
+  @Get('demo-requests')
+  @PlatformPermissions('platform.tenants.view')
+  listDemoRequests(@Req() req: AuthenticatedRequest) {
+    return this.service.listDemoRequests(req.user as JwtPayload);
+  }
+
+  @Patch('demo-requests/:id/status')
+  @PlatformPermissions('platform.tenants.manage')
+  updateDemoRequestStatus(@Req() req: AuthenticatedRequest, @Param('id', ParseUUIDPipe) id: string, @Body() body: { status: string }) {
+    return this.service.updateDemoRequestStatus(req.user as JwtPayload, id, body.status);
+  }
+
+  // ---- Plans ----
+  @Get('plans')
+  @PlatformPermissions('platform.tenants.view')
+  listPlans() {
+    return this.service.listPlans();
+  }
+
+  @Post('plans')
+  @PlatformPermissions('platform.tenants.manage')
+  createPlan(@Req() req: AuthenticatedRequest, @Body() dto: CreateSubscriptionPlanDto) {
+    return this.service.createPlan(req.user as JwtPayload, dto);
+  }
+
+  @Patch('plans/:id')
+  @PlatformPermissions('platform.tenants.manage')
+  updatePlan(@Req() req: AuthenticatedRequest, @Param('id', ParseUUIDPipe) id: string, @Body() dto: UpdateSubscriptionPlanDto) {
+    return this.service.updatePlan(req.user as JwtPayload, id, dto);
+  }
+
+  // ---- Subscriptions ----
+  @Get('organizations/:id/subscription')
+  @PlatformPermissions('platform.tenants.view')
+  getOrganizationSubscription(@Req() req: AuthenticatedRequest, @Param('id', ParseUUIDPipe) id: string) {
+    return this.service.getOrganizationSubscription(req.user as JwtPayload, id);
+  }
+
+  @Post('organizations/:id/subscription')
+  @PlatformPermissions('platform.tenants.manage')
+  assignSubscription(@Req() req: AuthenticatedRequest, @Param('id', ParseUUIDPipe) id: string, @Body() dto: AssignSubscriptionDto) {
+    return this.service.assignSubscription(req.user as JwtPayload, id, dto);
+  }
+
+  @Patch('organizations/:id/subscription/status')
+  @PlatformPermissions('platform.tenants.manage')
+  updateSubscriptionStatus(@Req() req: AuthenticatedRequest, @Param('id', ParseUUIDPipe) id: string, @Body() dto: UpdateSubscriptionStatusDto) {
+    return this.service.updateSubscriptionStatus(req.user as JwtPayload, id, dto.status);
+  }
+
+  // ---- Platform users ----
+  @Get('users')
+  @PlatformPermissions('platform.users.view')
+  listPlatformUsers(@Req() req: AuthenticatedRequest, @Query() query: any) {
+    return this.service.listPlatformUsers(req.user as JwtPayload, query);
+  }
+
+  @Get('users/:id')
+  @PlatformPermissions('platform.users.view')
+  getPlatformUser(@Req() req: AuthenticatedRequest, @Param('id', ParseUUIDPipe) id: string) {
+    return this.service.getPlatformUser(req.user as JwtPayload, id);
+  }
+
+  @Patch('users/:id')
+  @PlatformPermissions('platform.users.manage')
+  updatePlatformUser(@Req() req: AuthenticatedRequest, @Param('id', ParseUUIDPipe) id: string, @Body() dto: UpdatePlatformUserDto) {
+    return this.service.updatePlatformUser(req.user as JwtPayload, id, dto);
+  }
+
+  @Patch('users/:id/status')
+  @PlatformPermissions('platform.users.manage')
+  updatePlatformUserStatus(@Req() req: AuthenticatedRequest, @Param('id', ParseUUIDPipe) id: string, @Body() dto: UpdatePlatformUserStatusDto) {
+    return this.service.updatePlatformUserStatus(req.user as JwtPayload, id, dto.isActive);
+  }
+
+  @Get('roles')
+  @PlatformPermissions('platform.users.view')
+  listPlatformRoles(@Req() req: AuthenticatedRequest) {
+    return this.service.listPlatformRoles(req.user as JwtPayload);
+  }
+
+  // ---- Platform admin invitations ----
+  @Get('admin-invitations')
+  @PlatformPermissions('platform.users.manage')
+  listPlatformAdminInvitations(@Req() req: AuthenticatedRequest, @Query() query: any) {
+    return this.service.listPlatformInvitations(req.user as JwtPayload, query);
+  }
+
+  @Post('admin-invitations')
+  @PlatformPermissions('platform.users.manage')
+  createPlatformAdminInvitation(@Req() req: AuthenticatedRequest, @Body() dto: CreatePlatformAdminInvitationDto) {
+    return this.service.createPlatformInvitation(req.user as JwtPayload, dto);
+  }
+
+  @Post('admin-invitations/:id/revoke')
+  @PlatformPermissions('platform.users.manage')
+  revokePlatformAdminInvitation(@Req() req: AuthenticatedRequest, @Param('id', ParseUUIDPipe) id: string, @Body() dto: RevokePlatformAdminInvitationDto) {
+    return this.service.revokePlatformInvitation(req.user as JwtPayload, id, dto.reason);
+  }
+
+}
+@Controller('public')
+export class PublicController {
+  constructor(private readonly service: PlatformService) {}
+
+  @Get('plans')
+  @Public()
+  publicPlans() {
+    return this.service.listPlans();
+  }
+
+  @Post('demo-requests')
+  @Public()
+  createDemoRequest(@Body() dto: PublicDemoRequestDto, @Req() req: any) {
+    return this.service.createDemoRequest(dto, req.ip, req.headers?.['user-agent']);
+  }
+  @Post('platform-admin-invitations/validate')
+  @Public()
+  validatePlatformAdminInvitation(@Body() dto: ValidatePlatformAdminInvitationDto) {
+    return this.service.validatePlatformInvitation(dto.token);
+  }
+
+  @Post('platform-admin-invitations/accept')
+  @Public()
+  acceptPlatformAdminInvitation(@Body() dto: AcceptPlatformAdminInvitationDto) {
+    return this.service.acceptPlatformInvitation(dto);
+  }
+
+}
+
