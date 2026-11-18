@@ -77,6 +77,9 @@ async function main() {
     });
   }
   const platformPermissions = await p.permission.findMany({ where: { key: { in: PLATFORM_PERMISSIONS.map((x) => x.key) } } });
+  // The existing platform_admin role may be missing newly-introduced permissions
+  // (e.g. platform.users.*). Attach them so the demo provisioning safety check
+  // matches, without removing any existing permission.
   await p.rolePermission.createMany({
     data: platformPermissions.map((perm) => ({ roleId: platformRole.id, permissionId: perm.id })),
     skipDuplicates: true,

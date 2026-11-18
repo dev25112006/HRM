@@ -1,12 +1,30 @@
 import { apiFetch } from '@/lib/http';
 
 export type PlatformUser = { id: string; email: string; firstName: string; lastName: string; platformPermissions: string[] };
-export type PlatformOrganization = { id: string; name: string; slug: string; status: 'ACTIVE' | 'SUSPENDED' | 'CLOSED'; createdAt: string; updatedAt: string; _count?: { memberships: number; employeeProfiles: number } };
-export type PlatformOverview = { totalOrganizations: number; activeOrganizations: number; suspendedOrganizations: number; pendingDemoRequests: number; activeSubscriptions: number; availablePlans: number; recentOrganizations: PlatformOrganization[]; recentDemoRequests: PlatformDemoRequest[]; recentActivities: PlatformAuditLog[] };
+export type PlatformOrganization = { id: string; name: string; email?: string | null; slug: string; status: 'PENDING_PROVISIONING' | 'ACTIVE' | 'SUSPENDED' | 'CLOSED'; createdAt: string; updatedAt: string; _count?: { memberships: number; employeeProfiles: number } };
+export type PlatformOrganizationLeaveTypes = { organization: { id: string; name: string }; data: Array<{ id: string; code: string; name: string; description?: string | null; paid: boolean; annualEntitlementDays: number; carryForwardDays: number; maxConsecutiveDays?: number | null; advanceNoticeDays: number; requiresDocument: boolean; isActive: boolean; usage: { applications: number; balances: number } }> };
+export type PlatformOverview = {
+  totalOrganizations: number; activeOrganizations: number; suspendedOrganizations: number;
+  totalUsers: number; totalEmployees: number; activeSubscriptions: number; trialSubscriptions: number;
+  expiredSubscriptions: number; expiringSubscriptions: number; availablePlans: number;
+  pendingPayments: number; successfulPayments: number; failedPayments: number; verifiedRevenueMinor: number;
+  planDistribution: Array<{ id?: string; key: string; name: string; count: number }>;
+  recentOrganizations: PlatformOrganization[];
+  recentSubscriptions: Array<{ id: string; status: string; updatedAt: string; trialEndsAt?: string | null; endsAt?: string | null; organization: { id: string; name: string }; plan: { key: string; name: string }; price?: { billingInterval: string; amountMinor: number; currency: string } | null }>;
+  recentPayments: Array<{ providerPaymentId: string; provider: string; status: string; amountMinor: number; currency: string; createdAt: string; verifiedAt?: string | null; order: { organizationName: string; ownerEmail: string; planSnapshot: unknown } }>;
+  recentActivities: PlatformAuditLog[];
+  monthlyMetrics: Array<{ month: string; organizations: number; subscriptions: number; users: number; verifiedPayments: number; revenueMinor: number }>;
+};
 export type PlatformInvitation = { id: string; organizationId: string; email: string; roleId?: string | null; status: string; expiresAt: string; redeemedAt?: string | null; revokedAt?: string | null; createdAt: string; organization?: { id: string; name: string; slug: string }; role?: { id: string; name: string; key: string } | null; invitationToken?: string };
+export type PaidProvisioning = {
+  id: string; status: string; primaryAdminUserId?: string | null;
+  order: { id: string; organizationName: string; ownerName: string; ownerEmail: string; amountMinor: number; currency: string; plan: { id: string; key: string; name: string }; payments: Array<{ provider: string; verifiedAt: string }> ; emailAttempts?: Array<{ kind: string; status: string; createdAt: string; sentAt?: string | null }> };
+  organization: PlatformOrganization & { tenantSubscription?: { plan: { id: string; key: string; name: string } } | null };
+  primaryAdmin?: { id: string; email: string; firstName: string; lastName: string } | null;
+};
 export type PlatformDemoRequest = { id: string; name: string; email: string; company: string; phone?: string | null; message?: string | null; status: string; createdAt: string };
-export type PlatformPlan = { id: string; key: string; name: string; description?: string | null; isActive: boolean };
-export type PlatformSubscription = { id: string; organizationId: string; planId: string; status: string; startsAt: string; endsAt?: string | null; trialEndsAt?: string | null; plan?: PlatformPlan };
+export type PlatformPlan = { id: string; key: string; name: string; description?: string | null; isActive: boolean; entitlements?: Record<string, unknown> | null; prices?: Array<{ id: string; billingInterval: 'MONTHLY' | 'YEARLY' | 'ONE_TIME'; amountMinor: number; currency: string; version: number }> };
+export type PlatformSubscription = { id: string; organizationId: string; planId: string; priceId?: string | null; status: string; startsAt: string; endsAt?: string | null; trialEndsAt?: string | null; plan?: PlatformPlan; price?: { id: string; billingInterval: 'MONTHLY' | 'YEARLY' | 'ONE_TIME'; amountMinor: number; currency: string } | null };
 export type PlatformAuditLog = { id: string; userId?: string | null; organizationId?: string | null; action: string; entityType: string; entityId: string; createdAt: string };
 export type Paginated<T> = { data: T[]; meta: { page: number; pageSize: number; total: number; totalPages: number } };
 
@@ -29,8 +47,11 @@ export async function fetchPlatformOrganizations(params: Record<string, string |
   return request<PlatformOrganization[]>(`/platform/organizations?${search.toString()}`);
 }
 export async function fetchPlatformOrganization(id: string) { return request<PlatformOrganization>(`/platform/organizations/${id}`); }
+export async function fetchPlatformOrganizationLeaveTypes(id: string) { return request<PlatformOrganizationLeaveTypes>(`/platform/organizations/${id}/leave-types`); }
 export async function updateOrganizationStatus(id: string, status: string) { return request<PlatformOrganization>(`/platform/organizations/${id}/status`, { method: 'PATCH', body: JSON.stringify({ status }) }); }
-export async function provisionOrganization(payload: Record<string, unknown>) { return request<{ organization: PlatformOrganization; invitation: PlatformInvitation; invitationToken?: string }>('/platform/organizations/provision', { method: 'POST', body: JSON.stringify(payload) }); }
+export async function fetchPaidProvisioning() { return request<PaidProvisioning[]>('/platform/provisioning/pending'); }
+export async function createProvisionedAdmin(orderId: string, payload: Record<string, unknown>) { return request<{ organizationId: string; admin: { id: string; email: string; firstName: string; lastName: string }; emailDelivery: { status: string; sent: boolean } }>(`/platform/provisioning/${encodeURIComponent(orderId)}/create-admin`, { method: 'POST', body: JSON.stringify(payload) }); }
+export async function resendProvisionedAdminCredentials(orderId: string, payload: Record<string, unknown> = {}) { return request<{ organizationId: string; emailDelivery: { status: string; sent: boolean } }>(`/platform/provisioning/${encodeURIComponent(orderId)}/resend-credentials`, { method: 'POST', body: JSON.stringify(payload) }); }
 export async function fetchPlatformInvitations(organizationId?: string) {
   const q = organizationId ? `?organizationId=${encodeURIComponent(organizationId)}` : '';
   return request<PlatformInvitation[]>(`/platform/invitations${q}`);
@@ -64,8 +85,6 @@ export async function updatePlatformUserStatus(id: string, isActive: boolean) { 
 export async function fetchPublicPlans() { return request<PlatformPlan[]>('/public/plans'); }
 export async function submitDemoRequest(payload: Record<string, unknown>) { return request<PlatformDemoRequest>('/public/demo-requests', { method: 'POST', body: JSON.stringify(payload) }); }
 
-export async function fetchDemoRequests() { return request<PlatformDemoRequest[]>('/platform/demo-requests'); }
-export async function updateDemoRequestStatus(id: string, status: string) { return request<PlatformDemoRequest>(`/platform/demo-requests/${id}/status`, { method: 'PATCH', body: JSON.stringify({ status }) }); }
 export async function fetchPlans() { return request<PlatformPlan[]>('/platform/plans'); }
 export async function createPlan(payload: Record<string, unknown>) { return request<PlatformPlan>('/platform/plans', { method: 'POST', body: JSON.stringify(payload) }); }
 export async function updatePlan(id: string, payload: Record<string, unknown>) { return request<PlatformPlan>(`/platform/plans/${id}`, { method: 'PATCH', body: JSON.stringify(payload) }); }

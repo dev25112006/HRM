@@ -21,6 +21,7 @@ export function Dropdown({
 }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -31,13 +32,27 @@ export function Dropdown({
     return () => document.removeEventListener('mousedown', handler);
   }, [open]);
 
+  const onKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (event.key === 'Escape' && open) {
+      event.stopPropagation();
+      setOpen(false);
+      ref.current?.querySelector('button')?.focus();
+    } else if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      if (!open) setOpen(true);
+      window.requestAnimationFrame(() => menuRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus());
+    }
+  };
+
   return (
-    <div className="relative" ref={ref}>
+    <div className="relative" ref={ref} onKeyDown={onKeyDown} aria-haspopup="menu" aria-expanded={open}>
       <div onClick={() => setOpen((v) => !v)} className="cursor-pointer">
         {trigger}
       </div>
       {open && (
         <div
+          ref={menuRef}
+          role="menu"
           className={`absolute z-40 mt-2 min-w-[180px] animate-scale-in rounded-xl border border-border bg-card p-1 shadow-dropdown ${
             align === 'right' ? 'right-0' : 'left-0'
           }`}
@@ -46,6 +61,7 @@ export function Dropdown({
             <button
               key={item.id}
               type="button"
+              role="menuitem"
               onClick={() => {
                 item.onClick?.();
                 setOpen(false);

@@ -1,29 +1,47 @@
-import type { Metadata } from 'next';
-import { Inter } from 'next/font/google';
-import './globals.css';
-import { AppShell } from '@/components/layout/AppShell';
-import { ThemeProvider } from '@/components/providers/ThemeProvider';
-
-const inter = Inter({ subsets: ['latin'], variable: '--font-sans', display: 'swap' });
+﻿
+import type { Metadata, Viewport } from "next";
+import type { ReactNode } from "react";
+import { ThemeProvider } from "@/components/providers/ThemeProvider";
+import { AppShell } from "@/components/layout/AppShell";
+import "./globals.css";
 
 export const metadata: Metadata = {
-  title: 'HRM Software',
-  description: 'Human Resource Management System',
+  title: "MYR HRM | Human Resource Management",
+  description:
+    "A modern HRM SaaS platform for employee management, attendance, leave, payroll and workforce administration.",
+  keywords: [
+    "MYR HRM",
+    "HRM",
+    "HR software",
+    "employee management",
+    "attendance management",
+    "HR SaaS",
+  ],
+  authors: [{ name: "MYR HRM" }],
+  creator: "MYR HRM",
+  robots: {
+    index: true,
+    follow: true,
+  },
 };
 
-const themeInitScript = `(function(){try{var t=localStorage.getItem('hrm.theme');var dark=t==='dark'||(t!=='light'&&window.matchMedia('(prefers-color-scheme: dark)').matches);document.documentElement.classList.toggle('dark',dark);}catch(e){}})();`;
+export const viewport: Viewport = {
+  width: "device-width",
+  initialScale: 1,
+};
 
-export default function RootLayout({ children }: { children: React.ReactNode }) {
+export default function RootLayout({
+  children,
+}: Readonly<{
+  children: ReactNode;
+}>) {
   return (
     <html lang="en" suppressHydrationWarning>
-      <head>
-        <script dangerouslySetInnerHTML={{ __html: themeInitScript }} />
-      </head>
-      <body className={`${inter.variable} font-sans antialiased bg-background text-foreground`}>
-        <ThemeProvider>
-          <AppShell>{children}</AppShell>
-        </ThemeProvider>
+      <body className="bg-background text-foreground">
+        <ThemeProvider><AppShell>{children}</AppShell></ThemeProvider>
       </body>
     </html>
   );
 }
+
+

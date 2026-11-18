@@ -1,12 +1,5 @@
 'use client';
 
-import { EmployeeForm, type EmployeeFormMode } from '@/components/employees/EmployeeForm';
-
-export default function EditEmployeePage() {
-  return <EmployeeForm mode="edit" />;
-}
-'use client';
-
 import { useEffect, useState } from 'react';
 import { useParams } from 'next/navigation';
 import { fetchEmployee } from '@/lib/employees';
@@ -19,10 +12,11 @@ export default function EditEmployeePage() {
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    if (!params?.id) return;
     fetchEmployee(params.id)
       .then(setEmployee)
       .catch((e) => setError(e instanceof Error ? e.message : 'Failed to load'));
-  }, [params.id]);
+  }, [params?.id]);
 
   if (error) return <p className="text-sm text-red-600">{error}</p>;
   if (!employee) return <p className="text-sm text-slate-500">Loading…</p>;

@@ -1,17 +1,14 @@
 'use client';
 
-import { useState } from 'react';
-import { useParams } from 'next/navigation';
-import { EMPLOYEE_REFERENCE_DATA } from '@/lib/employeeMockData';
+import { useState, type FormEvent, type SVGProps } from 'react';
+import type { DocumentCategory, EmployeeDocument } from '@/lib/employeeMockData';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
-import { Select } from '@/components/ui/Select';
 import { Badge } from '@/components/ui/Badge';
 import { Card } from '@/components/ui/Card';
 import { EmptyState } from '@/components/ui/EmptyState';
-import { IconUpload, IconDownload, IconTrash, IconFile } from '@/components/ui/icons';
 
-const CATEGORY_MAP: Record<string, { id: string; label: string; variant: 'default' | 'success' | 'warning' | 'info' }> = {
+const CATEGORY_MAP: Record<DocumentCategory, { id: string; label: string; variant: 'default' | 'success' | 'warning' | 'info' }> = {
   contract: { id: 'contract', label: 'Employment Contract', variant: 'default' },
   'id-proof': { id: 'id-proof', label: 'Identity Proof', variant: 'default' },
   tax: { id: 'tax', label: 'Tax Document', variant: 'default' },
@@ -19,6 +16,22 @@ const CATEGORY_MAP: Record<string, { id: string; label: string; variant: 'defaul
   certificate: { id: 'certificate', label: 'Certificate', variant: 'success' },
   other: { id: 'other', label: 'Other', variant: 'default' },
 };
+
+function IconUpload(props: SVGProps<SVGSVGElement>) {
+  return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true" {...props}><path strokeLinecap="round" strokeLinejoin="round" d="M12 16V4m0 0L7 9m5-5 5 5M5 14v5h14v-5" /></svg>;
+}
+
+function IconDownload(props: SVGProps<SVGSVGElement>) {
+  return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true" {...props}><path strokeLinecap="round" strokeLinejoin="round" d="M12 4v12m0 0 5-5m-5 5-5-5M5 20h14" /></svg>;
+}
+
+function IconTrash(props: SVGProps<SVGSVGElement>) {
+  return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true" {...props}><path strokeLinecap="round" strokeLinejoin="round" d="M4 7h16M10 11v6m4-6v6M6 7l1 14h10l1-14M9 7V4h6v3" /></svg>;
+}
+
+function IconFile(props: SVGProps<SVGSVGElement>) {
+  return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true" {...props}><path strokeLinecap="round" strokeLinejoin="round" d="M6 3h8l5 5v13H6zM14 3v6h5M9 14h6m-6 4h6" /></svg>;
+}
 
 function formatBytes(bytes: number): string {
   if (bytes === 0) return '0 B';
@@ -28,36 +41,35 @@ function formatBytes(bytes: number): string {
 }
 
 export default function EmployeeDocuments() {
-  const params = useParams<{ id: string }>();
   const [documents, setDocuments] = useState<EmployeeDocument[]>([]);
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<EmployeeDocument | null>(null);
 
-  const load = async () => {
-    setError(null);
-    setDocuments((EMPLOYEE_REFERENCE_DATA as unknown as { documents: EmployeeDocument[] }).documents || []);
-  };
-
-  const handleUpload = async (e: React.FormEvent) => {
+  const handleUpload = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    const file = e.target.elements.namedItem('file') as HTMLInputElement;
-    if (!file.files?.length) {
+    const file = e.currentTarget.elements.namedItem('file');
+    if (!(file instanceof HTMLInputElement)) {
+      setError('The file input is unavailable.');
+      return;
+    }
+    const selectedFile = file.files?.item(0);
+    if (!selectedFile) {
       setError('Please select a file to upload.');
       return;
     }
     setUploading(true);
     setError(null);
     try {
-      const ext = (file.files[0].name.split('.').pop() || 'pdf').toLowerCase();
+      const ext = (selectedFile.name.split('.').pop() || 'pdf').toLowerCase();
       const now = new Date().toISOString();
       const newDoc: EmployeeDocument = {
         id: `doc-${Date.now()}`,
-        name: file.files[0].name,
+        name: selectedFile.name,
         category: 'other',
         fileName: `demo-${Date.now()}.${ext}`,
-        fileType: file.files[0].type || 'application/pdf',
-        fileSize: file.files[0].size,
+        fileType: selectedFile.type || 'application/pdf',
+        fileSize: selectedFile.size,
         uploadedAt: now,
         url: `https://example.com/demo-files/${Date.now()}.${ext}`,
       };
@@ -89,9 +101,10 @@ export default function EmployeeDocuments() {
           <p className="text-xs text-muted-foreground">Demo mode — uploads are local only</p>
           <form onSubmit={handleUpload} className="mt-2 flex gap-2">
             <Input
-              value=""
-              readOnly
-              label={<span className="sr-only">Choose file</span>}
+              type="file"
+              name="file"
+              label="Choose file"
+              accept=".pdf,.doc,.docx,.png,.jpg,.jpeg"
               rightIcon={<IconUpload className="h-4 w-4" />}
               className="flex-1 max-w-xs"
             />
@@ -165,7 +178,7 @@ export default function EmployeeDocuments() {
           <button type="button" className="absolute inset-0 bg-black/40" onClick={() => setDeleteTarget(null)} aria-label="Close" />
           <Card className="mx-4 max-w-sm">
             <h2 className="text-base font-semibold text-foreground">Delete document</h2>
-            <p className="mt-1 text-sm text-muted-foreground">Are you sure you want to delete "{deleteTarget.name}"? This cannot be undone in demo mode.</p>
+            <p className="mt-1 text-sm text-muted-foreground">Are you sure you want to delete &quot;{deleteTarget.name}&quot;? This cannot be undone in demo mode.</p>
             <div className="mt-4 flex justify-end gap-2">
               <Button variant="ghost" onClick={() => setDeleteTarget(null)}>Cancel</Button>
               <Button variant="danger" onClick={handleDelete}>Delete</Button>

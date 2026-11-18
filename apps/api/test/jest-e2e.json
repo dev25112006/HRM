@@ -1,0 +1,14 @@
+{
+  "rootDir": "..",
+  "testRegex": "test/e2e/.*\\.e2e-spec\\.ts$",
+  "transform": {
+    "^.+\\.(t|j)s$": ["ts-jest", { "tsconfig": "<rootDir>/tsconfig.e2e.json" }]
+  },
+  "testEnvironment": "node",
+  "testTimeout": 120000,
+  "maxWorkers": 1,
+  "setupFiles": ["<rootDir>/test/e2e.setup.ts"],
+  "moduleNameMapper": {
+    "^@hrm/shared$": "<rootDir>/../../packages/shared/src/index.ts"
+  }
+}

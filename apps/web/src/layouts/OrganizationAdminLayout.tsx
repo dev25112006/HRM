@@ -1,0 +1,66 @@
+import React from 'react';
+import Link from 'next/link';
+import { useAuth } from '@/lib/use-auth';
+
+interface OrganizationAdminLayoutProps {
+  children: React.ReactNode;
+}
+
+export const OrganizationAdminLayout: React.FC<OrganizationAdminLayoutProps> = ({
+  children,
+}) => {
+  const { user, loading } = useAuth();
+
+  if (loading) {
+    return <div>Loading...</div>;
+  }
+
+  return (
+    <div className="min-h-screen bg-gray-50">
+      <nav className="bg-green-600 text-white p-4">
+        <div className="max-w-7xl mx-auto">
+          <div className="flex items-center justify-between">
+            <h1 className="text-xl font-bold">HRM Organization Admin</h1>
+            <span className="text-sm">Welcome, {user?.firstName}</span>
+          </div>
+          <div className="mt-2">
+            <Link
+              href="/organization/dashboard"
+              className="bg-white text-green-600 hover:text-green-800 px-3 py-1 rounded"
+            >
+              Dashboard
+            </Link>
+            <Link
+              href="/organization/employees"
+              className="bg-white text-green-600 hover:text-green-800 px-3 py-1 rounded ml-2"
+            >
+              Employees
+            </Link>
+            <Link
+              href="/organization/attendance"
+              className="bg-white text-green-600 hover:text-green-800 px-3 py-1 rounded ml-2"
+            >
+              Attendance
+            </Link>
+            <Link
+              href="/organization/leave"
+              className="bg-white text-green-600 hover:text-green-800 px-3 py-1 rounded ml-2"
+            >
+              Leave
+            </Link>
+            <Link
+              href="/auth/logout"
+              className="mt-2 bg-white text-red-600 hover:text-red-800 px-3 py-1 rounded"
+            >
+              Logout
+            </Link>
+          </div>
+        </div>
+      </nav>
+
+      <main className="p-6">
+        {children}
+      </main>
+    </div>
+  );
+};

@@ -5,16 +5,19 @@ import {
   IsEnum,
   IsDateString,
   IsUUID,
+  Matches,
 } from 'class-validator';
 import { EmploymentType, EmploymentStatus, Gender } from '@prisma/client';
 
 export class UpdateEmployeeDto {
   @IsOptional()
   @IsString()
+  @Matches(/\S/, { message: 'firstName must not be empty or whitespace' })
   firstName?: string;
 
   @IsOptional()
   @IsString()
+  @Matches(/\S/, { message: 'lastName must not be empty or whitespace' })
   lastName?: string;
 
   @IsOptional()

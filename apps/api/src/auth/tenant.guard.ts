@@ -16,11 +16,14 @@ export class TenantGuard implements CanActivate {
     const request = context.switchToHttp().getRequest();
     const path: string = request?.path ?? '';
     if (path.startsWith('/platform')) return true;
+    // Platform reports are separately protected by PlatformGuard and require a platform permission.
+    if (path === '/reports/platform') return true;
     if (path.startsWith('/auth') || path === '/' || path.startsWith('/health')) {
       return true;
     }
 
     const user = request?.user as { orgId?: string | null } | undefined;
+    if ((path.startsWith('/subscriptions') || path.startsWith('/plans')) && user?.orgId === null) return true;
     return !!user?.orgId;
   }
 }

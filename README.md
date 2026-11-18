@@ -44,11 +44,11 @@ This repository is a pnpm monorepo using a modular monolith architecture.
    docker compose up -d postgres
    ```
 
-4. Generate Prisma client and apply the initial migration:
+4. Generate Prisma client and apply pending development migrations:
 
    ```bash
    pnpm --filter @hrm/api prisma:generate
-   pnpm --filter @hrm/api prisma:migrate
+   pnpm db:migrate:dev
    ```
 
 5. Start development servers:
@@ -57,9 +57,12 @@ This repository is a pnpm monorepo using a modular monolith architecture.
    pnpm dev
    ```
 
+For separate terminals, start PostgreSQL with `pnpm db:up`, apply migrations with `pnpm db:migrate:dev`, then run `pnpm --filter @hrm/api dev` and `pnpm --filter @hrm/web dev`.
+
    - Web: http://localhost:3000
    - API: http://localhost:4000
    - API health: http://localhost:4000/health
+   - API readiness: http://localhost:4000/health/readiness (503 until PostgreSQL and required schema are ready)
 
 ## JWT secret
 
@@ -78,6 +81,11 @@ Store the generated value in `.env`. To rotate a secret, replace `JWT_SECRET`, r
 - `pnpm lint` - Lint all packages.
 - `pnpm test` - Run tests.
 - `pnpm typecheck` - Type check all packages.
+- `pnpm db:migrate:dev` - Create/apply development migrations (interactive).
+- `pnpm db:migrate:status` - Check migration history against the configured database.
+- `pnpm db:migrate:deploy` - Apply committed migrations in deployment environments; run once as a deployment step before starting API instances.
+
+Do not run migrations from API instance startup. Production releases must run `pnpm db:migrate:deploy` once before rolling out API instances. Build runs `prisma generate` before compiling the API, and `apps/api/prisma/migrations` must be present in deployment artifacts.
 
 ## Documentation
 

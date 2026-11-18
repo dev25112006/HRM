@@ -1,55 +1,207 @@
 import {
-  Controller,
-  Get,
-  Post,
-  Patch,
   Body,
+  Controller,
+  Delete,
+  Get,
   Param,
-  Query,
   ParseUUIDPipe,
+  Patch,
+  Post,
+  Query,
   Req,
 } from '@nestjs/common';
 import { AuthenticatedRequest } from '../auth/auth.types';
 import { JwtPayload } from '../auth/crypto';
-import { RecruitmentService } from './recruitment.service';
-import { CreateJobOpeningDto, UpdateJobOpeningDto, JobQueryDto } from './dtos';
 import { Permissions } from '../auth/decorators/permissions.decorator';
+import { RecruitmentService } from './recruitment.service';
+import {
+  ApplicationQueryDto,
+  CandidateQueryDto,
+  CreateApplicationDto,
+  CreateCandidateDto,
+  CreateInterviewFeedbackDto,
+  CreateJobOfferDto,
+  CreateJobOpeningDto,
+  InterviewQueryDto,
+  JobQueryDto,
+  LinkOfferEmployeeDto,
+  ScheduleInterviewDto,
+  UpdateCandidateDto,
+  UpdateInterviewDto,
+  UpdateJobOpeningDto,
+  UpdateOfferDto,
+  UpdateStageDto,
+} from './dtos';
 
 @Controller('recruitment')
 export class RecruitmentController {
   constructor(private readonly service: RecruitmentService) {}
 
-  // --- Job Openings ---
+  @Get('dashboard')
+  @Permissions('recruitment.view.dashboard')
+  dashboard(@Req() req: AuthenticatedRequest) {
+    return this.service.dashboard(req.user as JwtPayload);
+  }
 
   @Post('job-openings')
   @Permissions('recruitment.manage.job-openings')
-  async createJobOpening(@Req() req: AuthenticatedRequest, @Body() dto: CreateJobOpeningDto) {
+  createJobOpening(@Req() req: AuthenticatedRequest, @Body() dto: CreateJobOpeningDto) {
     return this.service.createJobOpening(req.user as JwtPayload, dto);
   }
 
   @Get('job-openings')
   @Permissions('recruitment.view.job-openings')
-  async findJobOpenings(@Req() req: AuthenticatedRequest, @Query() query: JobQueryDto) {
+  findJobOpenings(@Req() req: AuthenticatedRequest, @Query() query: JobQueryDto) {
     return this.service.findJobOpenings(req.user as JwtPayload, query);
   }
 
   @Get('job-openings/:id')
   @Permissions('recruitment.view.job-openings')
-  async findJobOpening(@Req() req: AuthenticatedRequest, @Param('id', ParseUUIDPipe) id: string) {
+  findJobOpening(@Req() req: AuthenticatedRequest, @Param('id', ParseUUIDPipe) id: string) {
     return this.service.findJobOpening(req.user as JwtPayload, id);
   }
 
   @Patch('job-openings/:id')
   @Permissions('recruitment.manage.job-openings')
-  async updateJobOpening(@Req() req: AuthenticatedRequest, @Param('id', ParseUUIDPipe) id: string, @Body() dto: UpdateJobOpeningDto) {
+  updateJobOpening(
+    @Req() req: AuthenticatedRequest,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: UpdateJobOpeningDto,
+  ) {
     return this.service.updateJobOpening(req.user as JwtPayload, id, dto);
   }
 
-  // --- Dashboard ---
+  @Delete('job-openings/:id')
+  @Permissions('recruitment.manage.job-openings')
+  deleteJobOpening(@Req() req: AuthenticatedRequest, @Param('id', ParseUUIDPipe) id: string) {
+    return this.service.deleteJobOpening(req.user as JwtPayload, id);
+  }
 
-  @Get('dashboard')
-  @Permissions('recruitment.jobs.manage')
-  async dashboard(@Req() req: AuthenticatedRequest) {
-    return this.service.dashboard(req.user as JwtPayload);
+  @Post('candidates')
+  @Permissions('recruitment.manage.candidates')
+  createCandidate(@Req() req: AuthenticatedRequest, @Body() dto: CreateCandidateDto) {
+    return this.service.createCandidate(req.user as JwtPayload, dto);
+  }
+
+  @Get('candidates')
+  @Permissions('recruitment.view.candidates')
+  findCandidates(@Req() req: AuthenticatedRequest, @Query() query: CandidateQueryDto) {
+    return this.service.findCandidates(req.user as JwtPayload, query);
+  }
+
+  @Get('candidates/:id')
+  @Permissions('recruitment.view.candidates')
+  findCandidate(@Req() req: AuthenticatedRequest, @Param('id', ParseUUIDPipe) id: string) {
+    return this.service.findCandidate(req.user as JwtPayload, id);
+  }
+
+  @Patch('candidates/:id')
+  @Permissions('recruitment.manage.candidates')
+  updateCandidate(
+    @Req() req: AuthenticatedRequest,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: UpdateCandidateDto,
+  ) {
+    return this.service.updateCandidate(req.user as JwtPayload, id, dto);
+  }
+
+  @Delete('candidates/:id')
+  @Permissions('recruitment.manage.candidates')
+  deleteCandidate(@Req() req: AuthenticatedRequest, @Param('id', ParseUUIDPipe) id: string) {
+    return this.service.deleteCandidate(req.user as JwtPayload, id);
+  }
+
+  @Post('applications')
+  @Permissions('recruitment.manage.applications')
+  createApplication(@Req() req: AuthenticatedRequest, @Body() dto: CreateApplicationDto) {
+    return this.service.createApplication(req.user as JwtPayload, dto);
+  }
+
+  @Get('applications')
+  @Permissions('recruitment.view.applications')
+  findApplications(@Req() req: AuthenticatedRequest, @Query() query: ApplicationQueryDto) {
+    return this.service.findApplications(req.user as JwtPayload, query.jobOpeningId, query.stage);
+  }
+
+  @Patch('applications/:id/stage')
+  @Permissions('recruitment.manage.applications')
+  updateApplicationStage(
+    @Req() req: AuthenticatedRequest,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: UpdateStageDto,
+  ) {
+    return this.service.updateApplicationStage(req.user as JwtPayload, id, dto);
+  }
+
+  @Post('interviews')
+  @Permissions('recruitment.manage.interviews')
+  scheduleInterview(@Req() req: AuthenticatedRequest, @Body() dto: ScheduleInterviewDto) {
+    return this.service.scheduleInterview(req.user as JwtPayload, dto);
+  }
+
+  @Get('interviews')
+  @Permissions('recruitment.view.interviews')
+  findInterviews(@Req() req: AuthenticatedRequest, @Query() query: InterviewQueryDto) {
+    return this.service.findInterviews(req.user as JwtPayload, query);
+  }
+
+  @Patch('interviews/:id')
+  @Permissions('recruitment.manage.interviews')
+  updateInterview(
+    @Req() req: AuthenticatedRequest,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: UpdateInterviewDto,
+  ) {
+    return this.service.updateInterview(req.user as JwtPayload, id, dto);
+  }
+
+  @Post('interviews/:id/feedback')
+  addInterviewFeedback(
+    @Req() req: AuthenticatedRequest,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: CreateInterviewFeedbackDto,
+  ) {
+    return this.service.addInterviewFeedback(req.user as JwtPayload, id, dto);
+  }
+
+  @Post('offers')
+  @Permissions('recruitment.manage.offers')
+  createJobOffer(@Req() req: AuthenticatedRequest, @Body() dto: CreateJobOfferDto) {
+    return this.service.createJobOffer(req.user as JwtPayload, dto);
+  }
+
+  @Get('offers')
+  @Permissions('recruitment.view.offers')
+  findJobOffers(@Req() req: AuthenticatedRequest) {
+    return this.service.findJobOffers(req.user as JwtPayload);
+  }
+
+  @Get('offers/:id/eligible-employees')
+  @Permissions('recruitment.manage.offers')
+  findOfferEmployeeMatches(
+    @Req() req: AuthenticatedRequest,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    return this.service.findOfferEmployeeMatches(req.user as JwtPayload, id);
+  }
+
+  @Patch('offers/:id/status')
+  @Permissions('recruitment.manage.offers')
+  updateJobOffer(
+    @Req() req: AuthenticatedRequest,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: UpdateOfferDto,
+  ) {
+    return this.service.updateJobOffer(req.user as JwtPayload, id, dto);
+  }
+
+  @Post('offers/:id/link-employee')
+  @Permissions('recruitment.manage.offers')
+  linkOfferEmployee(
+    @Req() req: AuthenticatedRequest,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: LinkOfferEmployeeDto,
+  ) {
+    return this.service.linkOfferEmployee(req.user as JwtPayload, id, dto);
   }
 }

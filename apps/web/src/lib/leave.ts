@@ -12,6 +12,7 @@ export type LeaveType = {
   advanceNoticeDays: number;
   requiresDocument: boolean;
   isActive: boolean;
+  usage?: { applications: number; balances: number };
 };
 
 export type LeaveBalance = {

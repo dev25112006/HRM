@@ -1,0 +1,21 @@
+import React from 'react';
+import { PlatformAdminLayout } from '@/layouts/PlatformAdminLayout';
+import { PlatformNav } from '@/components/navigation/PlatformNav';
+
+export const PlatformDashboardPage: React.FC = () => {
+  return (
+    <PlatformAdminLayout>
+      <PlatformNav />
+      <div className="p-6">
+        <h2 className="text-2xl font-bold mb-6">Platform Dashboard</h2>
+        <p className="text-lg">
+          Welcome to the platform administration dashboard. You can manage SaaS
+          organizations, subscriptions, and platform settings here.
+        </p>
+        {/* Platform-specific content would go here */}
+      </div>
+    </PlatformAdminLayout>
+  );
+};
+
+export default PlatformDashboardPage;

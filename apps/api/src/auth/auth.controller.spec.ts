@@ -21,7 +21,7 @@ describe('AuthController (e2e)', () => {
     lastName: 'Doe',
     isActive: true,
   };
-  const org = { id: 'org-1', name: 'Acme Corp', slug: 'acme' };
+  const org = { id: 'org-1', name: 'Acme Corp', slug: 'acme', status: 'ACTIVE' };
   const membership = {
     id: 'mem-1',
     userId: 'user-1',
@@ -105,6 +105,43 @@ describe('AuthController (e2e)', () => {
     });
   });
 
+  it('does not allow customer self-registration', () => {
+    return request(app.getHttpServer()).post('/auth/register').send({ email: 'owner@example.com' }).expect(410);
+  });
+
+  describe('POST /auth/demo-login', () => {
+    it('rejects role identifiers outside the allowlist', () => {
+      return request(app.getHttpServer())
+        .post('/auth/demo-login')
+        .send({ role: 'customer_admin' })
+        .expect(400);
+    });
+
+    it('rate limits demo login requests', async () => {
+      const previousMode = process.env.DEMO_MODE_ENABLED;
+      process.env.DEMO_MODE_ENABLED = 'false';
+      try {
+        for (let attempt = 0; attempt < 10; attempt += 1) {
+          await request(app.getHttpServer())
+            .post('/auth/demo-login')
+            .send({ role: 'employee' })
+            .expect(503);
+        }
+
+        await request(app.getHttpServer())
+          .post('/auth/demo-login')
+          .send({ role: 'employee' })
+          .expect(429);
+      } finally {
+        if (previousMode === undefined) {
+          delete process.env.DEMO_MODE_ENABLED;
+        } else {
+          process.env.DEMO_MODE_ENABLED = previousMode;
+        }
+      }
+    });
+  });
+
   it('rejects login with invalid credentials', async () => {
     // user exists but password verification fails
     jest.spyOn(crypto, 'verifyPassword').mockReturnValue(false);
@@ -162,4 +199,3 @@ describe('AuthController (e2e)', () => {
   });
 
 });
-

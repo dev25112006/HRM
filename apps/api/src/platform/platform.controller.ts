@@ -1,19 +1,60 @@
-import { Controller, Get, Patch, Post, Param, Body, Req, Query, UseGuards, ParseUUIDPipe } from '@nestjs/common';
-import { Public } from '../auth/decorators/public.decorator';
+import {
+  Body,
+  Controller,
+  Get,
+  Param,
+  ParseUUIDPipe,
+  Patch,
+  Post,
+  Query,
+  Req,
+  UseGuards,
+} from '@nestjs/common';
+
+import { PlatformService } from './platform.service';
 import { PlatformGuard } from './platform.guard';
 import { PlatformPermissions } from './platform.decorator';
-import { UpdateOrganizationStatusDto } from './dto/update-organization-status.dto';
-import { CreatePlatformAdminInvitationDto, RevokePlatformAdminInvitationDto, ValidatePlatformAdminInvitationDto, AcceptPlatformAdminInvitationDto } from './dto/platform-admin-invitation.dto';
-import { UpdatePlatformUserDto, UpdatePlatformUserStatusDto } from './dto/platform-user.dto';
-import { PlatformService } from './platform.service';
-import { ProvisionOrganizationDto, CreateInvitationDto, AcceptInvitationDto, RevokeInvitationDto, PublicDemoRequestDto, CreateSubscriptionPlanDto, UpdateSubscriptionPlanDto, AssignSubscriptionDto, UpdateSubscriptionStatusDto } from './dto/phase6c.dto';
+
+import { Public } from '../auth/decorators/public.decorator';
 import { AuthenticatedRequest } from '../auth/auth.types';
 import { JwtPayload } from '../auth/crypto';
+
+import { UpdateOrganizationStatusDto } from './dto/update-organization-status.dto';
+
+import {
+  CreatePlatformAdminInvitationDto,
+  RevokePlatformAdminInvitationDto,
+  ValidatePlatformAdminInvitationDto,
+  AcceptPlatformAdminInvitationDto,
+} from './dto/platform-admin-invitation.dto';
+
+import {
+  UpdatePlatformUserDto,
+  UpdatePlatformUserStatusDto,
+} from './dto/platform-user.dto';
+
+import {
+  CreateInvitationDto,
+  AcceptInvitationDto,
+  RevokeInvitationDto,
+  PublicDemoRequestDto,
+  CreateSubscriptionPlanDto,
+  UpdateSubscriptionPlanDto,
+  AssignSubscriptionDto,
+  UpdateSubscriptionStatusDto,
+} from './dto/phase6c.dto';
+import { CreateProvisionedAdminDto, ResendProvisionedAdminCredentialsDto } from './dto/manual-provisioning.dto';
+
+// =====================================================
+// PLATFORM ADMIN CONTROLLER
+// =====================================================
 
 @Controller('platform')
 @UseGuards(PlatformGuard)
 export class PlatformController {
   constructor(private readonly service: PlatformService) {}
+
+  // ---------------- ORGANIZATIONS ----------------
 
   @Get('organizations')
   @PlatformPermissions('platform.tenants.view')
@@ -23,8 +64,20 @@ export class PlatformController {
 
   @Get('organizations/:id')
   @PlatformPermissions('platform.tenants.view')
-  getOrganization(@Req() req: AuthenticatedRequest, @Param('id', ParseUUIDPipe) id: string) {
+  getOrganization(
+    @Req() req: AuthenticatedRequest,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
     return this.service.getOrganization(req.user as JwtPayload, id);
+  }
+
+  @Get('organizations/:id/leave-types')
+  @PlatformPermissions('platform.tenants.view')
+  getOrganizationLeaveTypes(
+    @Req() req: AuthenticatedRequest,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    return this.service.getOrganizationLeaveTypes(req.user as JwtPayload, id);
   }
 
   @Patch('organizations/:id/status')
@@ -34,8 +87,14 @@ export class PlatformController {
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: UpdateOrganizationStatusDto,
   ) {
-    return this.service.updateOrganizationStatus(req.user as JwtPayload, id, dto.status);
+    return this.service.updateOrganizationStatus(
+      req.user as JwtPayload,
+      id,
+      dto.status,
+    );
   }
+
+  // ---------------- PLATFORM PROFILE ----------------
 
   @Get('me')
   @PlatformPermissions('platform.tenants.view')
@@ -43,42 +102,86 @@ export class PlatformController {
     return this.service.getPlatformMe(req.user as JwtPayload);
   }
 
+  @Get('documents/overview')
+  @PlatformPermissions('platform.documents.view')
+  getDocumentOverview(@Req() req: AuthenticatedRequest) {
+    return this.service.getDocumentPlatformOverview(req.user as JwtPayload);
+  }
+
+  // ---------------- DASHBOARD ----------------
+
   @Get('overview')
   @PlatformPermissions('platform.tenants.view')
   getOverview(@Req() req: AuthenticatedRequest) {
     return this.service.getOverview(req.user as JwtPayload);
   }
 
+  // ---------------- AUDIT LOGS ----------------
+
   @Get('audit-logs')
   @PlatformPermissions('platform.tenants.view')
-  listAuditLogs(@Req() req: AuthenticatedRequest, @Query() query: any) {
+  listAuditLogs(
+    @Req() req: AuthenticatedRequest,
+    @Query() query: any,
+  ) {
     return this.service.listAuditLogs(req.user as JwtPayload, query);
   }
 
-  // ---- Provisioning ----
-  @Post('organizations/provision')
-  @PlatformPermissions('platform.tenants.manage')
-  provisionOrganization(@Req() req: AuthenticatedRequest, @Body() dto: ProvisionOrganizationDto) {
-    return this.service.provisionOrganization(req.user as JwtPayload, dto);
+  // ---------------- PAID CUSTOMER ACCOUNT PROVISIONING ----------------
+
+  @Get('provisioning/pending')
+  @PlatformPermissions('platform.tenants.view')
+  listPendingAccountProvisioning(@Req() req: AuthenticatedRequest) {
+    return this.service.listPendingAccountProvisioning(req.user as JwtPayload);
   }
 
-  // ---- Invitations ----
+  @Post('provisioning/:orderId/create-admin')
+  @PlatformPermissions('platform.tenants.manage')
+  createProvisionedAdmin(@Req() req: AuthenticatedRequest, @Param('orderId') orderId: string, @Body() dto: CreateProvisionedAdminDto) {
+    return this.service.createProvisionedAdmin(req.user as JwtPayload, orderId, dto);
+  }
+
+  @Post('provisioning/:orderId/resend-credentials')
+  @PlatformPermissions('platform.tenants.manage')
+  resendProvisionedAdminCredentials(@Req() req: AuthenticatedRequest, @Param('orderId') orderId: string, @Body() dto: ResendProvisionedAdminCredentialsDto) {
+    return this.service.resendProvisionedAdminCredentials(req.user as JwtPayload, orderId, dto);
+  }
+
+  // ---------------- ORGANIZATION INVITATIONS ----------------
+
   @Post('invitations')
   @PlatformPermissions('platform.tenants.manage')
-  createInvitation(@Req() req: AuthenticatedRequest, @Body() dto: CreateInvitationDto) {
+  createInvitation(
+    @Req() req: AuthenticatedRequest,
+    @Body() dto: CreateInvitationDto,
+  ) {
     return this.service.createInvitation(req.user as JwtPayload, dto);
   }
 
   @Get('invitations')
   @PlatformPermissions('platform.tenants.view')
-  listInvitations(@Req() req: AuthenticatedRequest, @Query('organizationId') organizationId?: string) {
-    return this.service.listInvitations(req.user as JwtPayload, organizationId);
+  listInvitations(
+    @Req() req: AuthenticatedRequest,
+    @Query('organizationId') organizationId?: string,
+  ) {
+    return this.service.listInvitations(
+      req.user as JwtPayload,
+      organizationId,
+    );
   }
 
   @Post('invitations/:id/revoke')
   @PlatformPermissions('platform.tenants.manage')
-  revokeInvitation(@Req() req: AuthenticatedRequest, @Param('id', ParseUUIDPipe) id: string, @Body() dto: RevokeInvitationDto) {
-    return this.service.revokeInvitation(req.user as JwtPayload, id, dto.reason);
+  revokeInvitation(
+    @Req() req: AuthenticatedRequest,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: RevokeInvitationDto,
+  ) {
+    return this.service.revokeInvitation(
+      req.user as JwtPayload,
+      id,
+      dto.reason,
+    );
   }
 
   @Post('invitations/accept')
@@ -87,12 +190,7 @@ export class PlatformController {
     return this.service.acceptInvitation(dto);
   }
 
-  // ---- Demo requests ----
-  @Post('demo-requests')
-  @Public()
-  createDemoRequest(@Body() dto: PublicDemoRequestDto, @Req() req: any) {
-    return this.service.createDemoRequest(dto, req.ip, req.headers?.['user-agent']);
-  }
+  // ---------------- DEMO REQUESTS ----------------
 
   @Get('demo-requests')
   @PlatformPermissions('platform.tenants.view')
@@ -102,11 +200,20 @@ export class PlatformController {
 
   @Patch('demo-requests/:id/status')
   @PlatformPermissions('platform.tenants.manage')
-  updateDemoRequestStatus(@Req() req: AuthenticatedRequest, @Param('id', ParseUUIDPipe) id: string, @Body() body: { status: string }) {
-    return this.service.updateDemoRequestStatus(req.user as JwtPayload, id, body.status);
+  updateDemoRequestStatus(
+    @Req() req: AuthenticatedRequest,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() body: { status: string },
+  ) {
+    return this.service.updateDemoRequestStatus(
+      req.user as JwtPayload,
+      id,
+      body.status,
+    );
   }
 
-  // ---- Plans ----
+  // ---------------- SUBSCRIPTION PLANS ----------------
+
   @Get('plans')
   @PlatformPermissions('platform.tenants.view')
   listPlans() {
@@ -115,59 +222,114 @@ export class PlatformController {
 
   @Post('plans')
   @PlatformPermissions('platform.tenants.manage')
-  createPlan(@Req() req: AuthenticatedRequest, @Body() dto: CreateSubscriptionPlanDto) {
+  createPlan(
+    @Req() req: AuthenticatedRequest,
+    @Body() dto: CreateSubscriptionPlanDto,
+  ) {
     return this.service.createPlan(req.user as JwtPayload, dto);
   }
 
   @Patch('plans/:id')
   @PlatformPermissions('platform.tenants.manage')
-  updatePlan(@Req() req: AuthenticatedRequest, @Param('id', ParseUUIDPipe) id: string, @Body() dto: UpdateSubscriptionPlanDto) {
+  updatePlan(
+    @Req() req: AuthenticatedRequest,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: UpdateSubscriptionPlanDto,
+  ) {
     return this.service.updatePlan(req.user as JwtPayload, id, dto);
   }
 
-  // ---- Subscriptions ----
+  // ---------------- SUBSCRIPTIONS ----------------
+
   @Get('organizations/:id/subscription')
   @PlatformPermissions('platform.tenants.view')
-  getOrganizationSubscription(@Req() req: AuthenticatedRequest, @Param('id', ParseUUIDPipe) id: string) {
-    return this.service.getOrganizationSubscription(req.user as JwtPayload, id);
+  getOrganizationSubscription(
+    @Req() req: AuthenticatedRequest,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    return this.service.getOrganizationSubscription(
+      req.user as JwtPayload,
+      id,
+    );
   }
 
   @Post('organizations/:id/subscription')
   @PlatformPermissions('platform.tenants.manage')
-  assignSubscription(@Req() req: AuthenticatedRequest, @Param('id', ParseUUIDPipe) id: string, @Body() dto: AssignSubscriptionDto) {
-    return this.service.assignSubscription(req.user as JwtPayload, id, dto);
+  assignSubscription(
+    @Req() req: AuthenticatedRequest,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: AssignSubscriptionDto,
+  ) {
+    return this.service.assignSubscription(
+      req.user as JwtPayload,
+      id,
+      dto,
+    );
   }
 
   @Patch('organizations/:id/subscription/status')
   @PlatformPermissions('platform.tenants.manage')
-  updateSubscriptionStatus(@Req() req: AuthenticatedRequest, @Param('id', ParseUUIDPipe) id: string, @Body() dto: UpdateSubscriptionStatusDto) {
-    return this.service.updateSubscriptionStatus(req.user as JwtPayload, id, dto.status);
+  updateSubscriptionStatus(
+    @Req() req: AuthenticatedRequest,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: UpdateSubscriptionStatusDto,
+  ) {
+    return this.service.updateSubscriptionStatus(
+      req.user as JwtPayload,
+      id,
+      dto.status,
+    );
   }
 
-  // ---- Platform users ----
+  // ---------------- PLATFORM USERS ----------------
+
   @Get('users')
   @PlatformPermissions('platform.users.view')
-  listPlatformUsers(@Req() req: AuthenticatedRequest, @Query() query: any) {
+  listPlatformUsers(
+    @Req() req: AuthenticatedRequest,
+    @Query() query: any,
+  ) {
     return this.service.listPlatformUsers(req.user as JwtPayload, query);
   }
 
   @Get('users/:id')
   @PlatformPermissions('platform.users.view')
-  getPlatformUser(@Req() req: AuthenticatedRequest, @Param('id', ParseUUIDPipe) id: string) {
+  getPlatformUser(
+    @Req() req: AuthenticatedRequest,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
     return this.service.getPlatformUser(req.user as JwtPayload, id);
   }
 
   @Patch('users/:id')
   @PlatformPermissions('platform.users.manage')
-  updatePlatformUser(@Req() req: AuthenticatedRequest, @Param('id', ParseUUIDPipe) id: string, @Body() dto: UpdatePlatformUserDto) {
-    return this.service.updatePlatformUser(req.user as JwtPayload, id, dto);
+  updatePlatformUser(
+    @Req() req: AuthenticatedRequest,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: UpdatePlatformUserDto,
+  ) {
+    return this.service.updatePlatformUser(
+      req.user as JwtPayload,
+      id,
+      dto,
+    );
   }
 
   @Patch('users/:id/status')
   @PlatformPermissions('platform.users.manage')
-  updatePlatformUserStatus(@Req() req: AuthenticatedRequest, @Param('id', ParseUUIDPipe) id: string, @Body() dto: UpdatePlatformUserStatusDto) {
-    return this.service.updatePlatformUserStatus(req.user as JwtPayload, id, dto.isActive);
+  updatePlatformUserStatus(
+    @Req() req: AuthenticatedRequest,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: UpdatePlatformUserStatusDto,
+  ) {
+    return this.service.updatePlatformUserStatus(
+      req.user as JwtPayload,
+      id,
+      dto.isActive,
+    );
   }
+
+  // ---------------- PLATFORM ROLES ----------------
 
   @Get('roles')
   @PlatformPermissions('platform.users.view')
@@ -175,26 +337,51 @@ export class PlatformController {
     return this.service.listPlatformRoles(req.user as JwtPayload);
   }
 
-  // ---- Platform admin invitations ----
+  // ---------------- PLATFORM ADMIN INVITATIONS ----------------
+
   @Get('admin-invitations')
   @PlatformPermissions('platform.users.manage')
-  listPlatformAdminInvitations(@Req() req: AuthenticatedRequest, @Query() query: any) {
-    return this.service.listPlatformInvitations(req.user as JwtPayload, query);
+  listPlatformAdminInvitations(
+    @Req() req: AuthenticatedRequest,
+    @Query() query: any,
+  ) {
+    return this.service.listPlatformInvitations(
+      req.user as JwtPayload,
+      query,
+    );
   }
 
   @Post('admin-invitations')
   @PlatformPermissions('platform.users.manage')
-  createPlatformAdminInvitation(@Req() req: AuthenticatedRequest, @Body() dto: CreatePlatformAdminInvitationDto) {
-    return this.service.createPlatformInvitation(req.user as JwtPayload, dto);
+  createPlatformAdminInvitation(
+    @Req() req: AuthenticatedRequest,
+    @Body() dto: CreatePlatformAdminInvitationDto,
+  ) {
+    return this.service.createPlatformInvitation(
+      req.user as JwtPayload,
+      dto,
+    );
   }
 
   @Post('admin-invitations/:id/revoke')
   @PlatformPermissions('platform.users.manage')
-  revokePlatformAdminInvitation(@Req() req: AuthenticatedRequest, @Param('id', ParseUUIDPipe) id: string, @Body() dto: RevokePlatformAdminInvitationDto) {
-    return this.service.revokePlatformInvitation(req.user as JwtPayload, id, dto.reason);
+  revokePlatformAdminInvitation(
+    @Req() req: AuthenticatedRequest,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: RevokePlatformAdminInvitationDto,
+  ) {
+    return this.service.revokePlatformInvitation(
+      req.user as JwtPayload,
+      id,
+      dto.reason,
+    );
   }
-
 }
+
+// =====================================================
+// PUBLIC CONTROLLER
+// =====================================================
+
 @Controller('public')
 export class PublicController {
   constructor(private readonly service: PlatformService) {}
@@ -202,25 +389,35 @@ export class PublicController {
   @Get('plans')
   @Public()
   publicPlans() {
-    return this.service.listPlans();
+    return this.service.listPublicPlans();
   }
 
   @Post('demo-requests')
   @Public()
-  createDemoRequest(@Body() dto: PublicDemoRequestDto, @Req() req: any) {
-    return this.service.createDemoRequest(dto, req.ip, req.headers?.['user-agent']);
+  createDemoRequest(
+    @Body() dto: PublicDemoRequestDto,
+    @Req() req: any,
+  ) {
+    return this.service.createDemoRequest(
+      dto,
+      req.ip,
+      req.headers?.['user-agent'],
+    );
   }
+
   @Post('platform-admin-invitations/validate')
   @Public()
-  validatePlatformAdminInvitation(@Body() dto: ValidatePlatformAdminInvitationDto) {
+  validatePlatformAdminInvitation(
+    @Body() dto: ValidatePlatformAdminInvitationDto,
+  ) {
     return this.service.validatePlatformInvitation(dto.token);
   }
 
   @Post('platform-admin-invitations/accept')
   @Public()
-  acceptPlatformAdminInvitation(@Body() dto: AcceptPlatformAdminInvitationDto) {
+  acceptPlatformAdminInvitation(
+    @Body() dto: AcceptPlatformAdminInvitationDto,
+  ) {
     return this.service.acceptPlatformInvitation(dto);
   }
-
 }
-

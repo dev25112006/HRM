@@ -2,7 +2,6 @@
 
 import { useState } from 'react';
 import { useTheme } from '@/components/providers/ThemeProvider';
-import { OrgSwitcher } from './OrgSwitcher';
 import { GlobalSearch } from './GlobalSearch';
 import { Notifications } from './Notifications';
 import { ProfileMenu } from './ProfileMenu';
@@ -63,10 +62,6 @@ export function Topbar({
         >
           <IconPanelLeft className="h-5 w-5" />
         </button>
-
-        <div className="hidden min-w-0 md:block">
-          <OrgSwitcher />
-        </div>
 
         <button
           type="button"

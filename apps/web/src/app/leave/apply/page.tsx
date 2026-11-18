@@ -1,12 +1,13 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import Link from 'next/link';
 import { Button } from '@/components/ui/Button';
-import { fetchEmployees } from '@/lib/employees';
-import { fetchMe } from '@/lib/auth';
 import * as L from '@/lib/leave';
+import { fetchMe } from '@/lib/auth';
 
 export default function ApplyLeavePage() {
+  const [canManageTypes, setCanManageTypes] = useState(false);
   const [leaveTypes, setLeaveTypes] = useState<L.LeaveType[]>([]);
   const [leaveTypeId, setLeaveTypeId] = useState('');
   const [startDate, setStartDate] = useState('');
@@ -14,19 +15,15 @@ export default function ApplyLeavePage() {
   const [halfDay, setHalfDay] = useState(false);
   const [halfDayPeriod, setHalfDayPeriod] = useState('FULL_DAY');
   const [reason, setReason] = useState('');
-  const [employeeId, setEmployeeId] = useState('');
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
 
   useEffect(() => {
+    void fetchMe().then((currentUser) => setCanManageTypes(currentUser.permissions.includes('leave.manage.types'))).catch(() => undefined);
     (async () => {
       try {
-        const me = await fetchMe();
-        const emps = await fetchEmployees({ search: me.email, pageSize: 5 });
-        const emp = emps.data.find((e) => e.user.email === me.email);
-        if (emp) setEmployeeId(emp.id);
         const types = await L.fetchLeaveTypes({ activeOnly: true, pageSize: 100 });
         setLeaveTypes(types.data);
         if (types.data.length && types.data[0]) setLeaveTypeId(types.data[0].id);
@@ -54,7 +51,6 @@ export default function ApplyLeavePage() {
     setSubmitting(true);
     try {
       await L.createApplication({
-        employeeId: employeeId || undefined,
         leaveTypeId,
         startDate,
         endDate: end,
@@ -78,14 +74,16 @@ export default function ApplyLeavePage() {
         <h1 className="text-2xl font-semibold tracking-tight text-slate-900">Apply for leave</h1>
         <p className="mt-1 text-sm text-slate-500">Submit a leave request for approval.</p>
       </div>
-      {error && <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">{error}</div>}
+      {error && <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700" role="alert">Could not load or submit leave: {error}</div>}
       {success && <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-700">{success}</div>}
       <form onSubmit={submit} className="space-y-4 rounded-xl border border-slate-200 bg-white p-6 shadow-card">
         <div>
           <label className="mb-1 block text-sm font-medium text-slate-700">Leave type</label>
-          <select value={leaveTypeId} onChange={(e) => setLeaveTypeId(e.target.value)} className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm">
+          <select aria-label="Leave type" required disabled={!leaveTypes.length} value={leaveTypeId} onChange={(e) => setLeaveTypeId(e.target.value)} className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm disabled:opacity-60">
+            {!leaveTypes.length && <option value="">No active leave types configured</option>}
             {leaveTypes.map((t) => <option key={t.id} value={t.id}>{t.name} ({t.code})</option>)}
           </select>
+          {!leaveTypes.length && !error && <p className="mt-1 text-xs text-slate-500" role="status">No active leave types are configured for your organization. {canManageTypes ? <Link className="underline" href="/leave/types">Configure leave types</Link> : 'Ask an organization administrator or authorized HR Manager to configure one.'}</p>}
         </div>
         <div className="grid gap-4 sm:grid-cols-2">
           <div>
@@ -95,7 +93,7 @@ export default function ApplyLeavePage() {
           {!halfDay && (
             <div>
               <label className="mb-1 block text-sm font-medium text-slate-700">End date</label>
-              <input type="date" value={endDate} onChange={(e) => setEndDate(e.target.value)} className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm" required />
+              <input type="date" min={startDate || undefined} value={endDate} onChange={(e) => setEndDate(e.target.value)} className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm" required />
             </div>
           )}
         </div>
@@ -118,7 +116,7 @@ export default function ApplyLeavePage() {
           <label className="mb-1 block text-sm font-medium text-slate-700">Reason</label>
           <textarea value={reason} onChange={(e) => setReason(e.target.value)} rows={4} className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm" required />
         </div>
-        <Button type="submit" disabled={submitting}>{submitting ? 'Submitting…' : 'Submit application'}</Button>
+        <Button type="submit" disabled={submitting || !leaveTypes.length}>{submitting ? 'Submitting…' : 'Submit application'}</Button>
       </form>
     </div>
   );

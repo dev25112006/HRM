@@ -1,0 +1,791 @@
+import { BadGatewayException, BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException, OnModuleDestroy, OnModuleInit, UnauthorizedException } from '@nestjs/common';
+import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { BillingInterval, CommerceOrderStatus, CommercePaymentStatus, OutboxStatus, Prisma, SubscriptionStatus } from '@prisma/client';
+import { PrismaService } from '../prisma/prisma.service';
+import { ProvisioningService } from '../provisioning/provisioning.service';
+import { randomToken, sha256 } from '../auth/crypto';
+import { getSubscriptionLifecycle } from '../auth/subscription-lifecycle';
+import { PayuFields, payuCommandHash, payuRequestHash, payuResponseHash, safelyMatchesPayuHash } from './payu-hash';
+import { assertSellablePlan, validatePlanEntitlements } from '../platform/plan-configuration';
+
+type NewOrder = { productSlug: string; planKey: string; interval: 'MONTHLY' | 'YEARLY' | 'ONE_TIME'; currency: string; organizationName: string; organizationSlug: string; ownerName: string; ownerEmail: string };
+type PaymentEvent = { eventId: string; paymentId: string; orderId: string; status: 'SUCCEEDED' | 'FAILED' | 'CANCELLED'; amountMinor: number; currency: string };
+type SubscriptionCheckoutAction = 'SUBSCRIBE' | 'RENEW' | 'UPGRADE';
+
+function addBillingInterval(start: Date, interval: BillingInterval): Date {
+  const result = new Date(start);
+  if (interval === BillingInterval.MONTHLY) result.setUTCMonth(result.getUTCMonth() + 1);
+  else if (interval === BillingInterval.YEARLY) result.setUTCFullYear(result.getUTCFullYear() + 1);
+  else throw new BadRequestException('SUBSCRIPTION_REQUIRES_MONTHLY_OR_YEARLY_PRICE');
+  return result;
+}
+
+function minorToPayuAmount(amountMinor: number): string {
+  return `${Math.trunc(amountMinor / 100)}.${String(amountMinor % 100).padStart(2, '0')}`;
+}
+
+function payuAmountToMinor(amount: unknown): number | null {
+  if (typeof amount !== 'string' && typeof amount !== 'number') return null;
+  const value = String(amount);
+  if (!/^\d+(?:\.\d{1,2})?$/.test(value)) return null;
+  const [whole, fraction = ''] = value.split('.');
+  const result = Number(whole) * 100 + Number(fraction.padEnd(2, '0'));
+  return Number.isSafeInteger(result) ? result : null;
+}
+
+@Injectable()
+export class CommerceService implements OnModuleInit, OnModuleDestroy {
+  private readonly logger = new Logger(CommerceService.name);
+  private readonly developmentMailbox: Array<{ recipient: string; subject: string; text: string; html?: string; createdAt: string }> = [];
+  private timer?: NodeJS.Timeout;
+  private polling = false;
+  private stopping = false;
+  private pollIntervalMs = 3000;
+  private consecutivePollFailures = 0;
+  private lastPollFailure?: string;
+
+  constructor(private readonly prisma: PrismaService, private readonly provisioning: ProvisioningService) {}
+
+  private payuConfiguration() {
+    const environment = process.env.PAYU_ENV ?? 'test';
+    const merchantKey = process.env.PAYU_MERCHANT_KEY?.trim();
+    const merchantSalt = process.env.PAYU_MERCHANT_SALT;
+    if (!merchantKey || !merchantSalt) throw new BadRequestException('PAYU_CREDENTIALS_NOT_CONFIGURED');
+    const paymentHost = environment === 'production' ? 'secure.payu.in' : 'test.payu.in';
+    const verifyHost = environment === 'production' ? 'info.payu.in' : 'test.payu.in';
+    const paymentUrl = process.env.PAYU_PAYMENT_URL ?? `https://${paymentHost}/_payment`;
+    const verifyPaymentUrl = process.env.PAYU_VERIFY_PAYMENT_URL ?? `https://${verifyHost}/merchant/postservice.php?form=2`;
+    const successUrl = process.env.PAYU_SUCCESS_URL;
+    const failureUrl = process.env.PAYU_FAILURE_URL;
+    let payment: URL;
+    let verify: URL;
+    try { payment = new URL(paymentUrl); verify = new URL(verifyPaymentUrl); } catch { throw new BadRequestException('PAYU_ENDPOINT_CONFIGURATION_INVALID'); }
+    if (payment.protocol !== 'https:' || payment.hostname !== paymentHost || payment.pathname !== '/_payment' ||
+      verify.protocol !== 'https:' || verify.hostname !== verifyHost || verify.pathname !== '/merchant/postservice.php' || verify.searchParams.get('form') !== '2') {
+      throw new BadRequestException('PAYU_ENDPOINT_CONFIGURATION_INVALID');
+    }
+    if (!successUrl || !failureUrl) throw new BadRequestException('PAYU_CALLBACK_URLS_NOT_CONFIGURED');
+    try {
+      if (new URL(successUrl).protocol !== 'https:' && process.env.NODE_ENV === 'production') throw new Error();
+      if (new URL(failureUrl).protocol !== 'https:' && process.env.NODE_ENV === 'production') throw new Error();
+    } catch { throw new BadRequestException('PAYU_CALLBACK_URLS_INVALID'); }
+    return { environment, merchantKey, merchantSalt, paymentUrl: payment.toString(), verifyPaymentUrl: verify.toString(), successUrl, failureUrl };
+  }
+
+  async payuConfigurationStatus() {
+    const providerMode = process.env.PAYMENT_PROVIDER_MODE ?? 'sandbox';
+    const environment = process.env.PAYU_ENV ?? 'test';
+    const configured = Boolean(process.env.PAYU_MERCHANT_KEY?.trim() && process.env.PAYU_MERCHANT_SALT?.trim() && process.env.PAYU_SUCCESS_URL && process.env.PAYU_FAILURE_URL);
+    const provider = process.env.PAYU_ENV === 'production' ? 'secure.payu.in' : 'test.payu.in';
+    const [lastSuccessful, lastFailed, pending, succeeded, failed] = await Promise.all([
+      this.prisma.commercePayment.findFirst({ where: { provider: 'payu', status: CommercePaymentStatus.SUCCEEDED, verifiedAt: { not: null } }, orderBy: { verifiedAt: 'desc' }, select: { providerPaymentId: true, amountMinor: true, currency: true, verifiedAt: true } }),
+      this.prisma.commercePayment.findFirst({ where: { provider: 'payu', status: CommercePaymentStatus.FAILED }, orderBy: { updatedAt: 'desc' }, select: { providerPaymentId: true, amountMinor: true, currency: true, updatedAt: true } }),
+      this.prisma.commercePayment.count({ where: { provider: 'payu', status: { in: [CommercePaymentStatus.CREATED, CommercePaymentStatus.PENDING] } } }),
+      this.prisma.commercePayment.count({ where: { provider: 'payu', status: CommercePaymentStatus.SUCCEEDED, verifiedAt: { not: null } } }),
+      this.prisma.commercePayment.count({ where: { provider: 'payu', status: CommercePaymentStatus.FAILED } }),
+    ]);
+    return {
+      gateway: 'PayU', environment, providerMode, configured,
+      merchantKeyConfigured: Boolean(process.env.PAYU_MERCHANT_KEY?.trim()),
+      merchantSaltConfigured: Boolean(process.env.PAYU_MERCHANT_SALT?.trim()),
+      callbackUrlsConfigured: Boolean(process.env.PAYU_SUCCESS_URL && process.env.PAYU_FAILURE_URL),
+      webhookUrlConfigured: Boolean(process.env.PAYU_WEBHOOK_URL),
+      paymentEndpoint: `https://${provider}/_payment`,
+      verifyEndpoint: environment === 'production' ? 'https://info.payu.in/merchant/postservice.php?form=2' : 'https://test.payu.in/merchant/postservice.php?form=2',
+      webhookUrl: process.env.PAYU_WEBHOOK_URL ?? null,
+      statistics: { pending, succeeded, failed }, lastSuccessful, lastFailed,
+    };
+  }
+
+  onModuleInit() {
+    const configured = Number(process.env.OUTBOX_POLL_INTERVAL_MS ?? 3000);
+    this.pollIntervalMs = Number.isSafeInteger(configured) && configured >= 500 && configured <= 60000 ? configured : 3000;
+    this.scheduleOutboxPoll(0);
+  }
+  onModuleDestroy() {
+    this.stopping = true;
+    if (this.timer) clearTimeout(this.timer);
+    return this.waitForPollToFinish();
+  }
+
+  private async waitForPollToFinish() {
+    while (this.polling) await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+
+  private scheduleOutboxPoll(delayMs: number) {
+    if (this.stopping) return;
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = setTimeout(() => void this.processOutbox(), delayMs);
+    this.timer.unref?.();
+  }
+
+  async products() {
+    return this.prisma.product.findMany({ where: { isActive: true }, orderBy: { name: 'asc' }, include: { plans: { where: { isActive: true }, include: { prices: { where: { isActive: true }, orderBy: { version: 'desc' } } } } } });
+  }
+
+  async adminProducts() {
+    return this.prisma.product.findMany({ orderBy: { name: 'asc' }, include: { plans: { orderBy: { name: 'asc' }, include: { prices: { orderBy: [{ currency: 'asc' }, { billingInterval: 'asc' }, { version: 'desc' }] } } } } });
+  }
+
+  async productPlans(slug: string) {
+    const product = await this.prisma.product.findFirst({ where: { slug, isActive: true }, include: { plans: { where: { isActive: true }, include: { prices: { where: { isActive: true }, orderBy: { version: 'desc' } } } } } });
+    if (!product) throw new NotFoundException('PRODUCT_NOT_FOUND');
+    return product;
+  }
+
+  async workspaces(userId: string) {
+    return this.prisma.organizationMembership.findMany({ where: { userId, isActive: true, organization: { status: 'ACTIVE', deletedAt: null } }, select: { organization: { select: { id: true, name: true, slug: true, tenantSubscription: { select: { status: true, startsAt: true, endsAt: true, plan: { select: { key: true, name: true } } } } } }, role: { select: { key: true, name: true } } } });
+  }
+
+  async createProduct(input: { slug: string; name: string; description?: string }, actorId: string) {
+    const product = await this.prisma.product.create({ data: { slug: input.slug.trim().toLowerCase(), name: input.name.trim(), description: input.description } });
+    await this.prisma.auditLog.create({ data: { userId: actorId, action: 'commerce.product.create', entityType: 'Product', entityId: product.id, newValues: { slug: product.slug, isActive: product.isActive } } });
+    return product;
+  }
+
+  async createPlan(input: { productId: string; key: string; name: string; description?: string; amountMinor: number; currency: string; interval: 'MONTHLY' | 'YEARLY' | 'ONE_TIME'; entitlements?: Record<string, unknown> }, actorId: string) {
+    if (!Number.isSafeInteger(input.amountMinor) || input.amountMinor < 0) throw new BadRequestException('INVALID_PRICE');
+    const currency = input.currency.toUpperCase();
+    if (!/^[A-Z]{3}$/.test(currency)) throw new BadRequestException('INVALID_CURRENCY');
+    return this.prisma.$transaction(async (tx) => {
+      const product = await tx.product.findUnique({ where: { id: input.productId } });
+      if (!product) throw new NotFoundException('PRODUCT_NOT_FOUND');
+      const entitlements = input.entitlements === undefined ? undefined : validatePlanEntitlements(input.entitlements);
+      const plan = await tx.subscriptionPlan.create({ data: { key: input.key, name: input.name, description: input.description, productId: product.id, entitlements, isActive: false } });
+      const price = await tx.planPrice.create({ data: { planId: plan.id, billingInterval: input.interval, amountMinor: input.amountMinor, currency, version: 1 } });
+      await tx.auditLog.create({ data: { userId: actorId, action: 'commerce.plan.create', entityType: 'SubscriptionPlan', entityId: plan.id, newValues: { key: plan.key, productId: product.id, amountMinor: price.amountMinor, currency, interval: price.billingInterval } } });
+      return { ...plan, prices: [price] };
+    });
+  }
+
+  async createPrice(planId: string, input: { amountMinor: number; currency: string; interval: 'MONTHLY' | 'YEARLY' | 'ONE_TIME' }, actorId: string) {
+    if (!Number.isSafeInteger(input.amountMinor) || input.amountMinor < 0 || !/^[A-Z]{3}$/i.test(input.currency)) throw new BadRequestException('INVALID_PRICE');
+    const currency = input.currency.toUpperCase();
+    return this.prisma.$transaction(async (tx) => {
+      const plan = await tx.subscriptionPlan.findUnique({ where: { id: planId } });
+      if (!plan) throw new NotFoundException('PLAN_NOT_FOUND');
+      const existing = await tx.planPrice.findMany({ where: { planId, currency, billingInterval: input.interval }, orderBy: { version: 'desc' }, take: 1 });
+      const version = (existing[0]?.version ?? 0) + 1;
+      await tx.planPrice.updateMany({ where: { planId, currency, billingInterval: input.interval, isActive: true }, data: { isActive: false } });
+      const price = await tx.planPrice.create({ data: { planId, amountMinor: input.amountMinor, currency, billingInterval: input.interval, version } });
+      await tx.auditLog.create({ data: { userId: actorId, action: 'commerce.plan.price.create', entityType: 'PlanPrice', entityId: price.id, newValues: { planId, amountMinor: price.amountMinor, currency, interval: price.billingInterval, version } } });
+      return price;
+    });
+  }
+
+  async setProductStatus(id: string, isActive: boolean, actorId: string) {
+    const product = await this.prisma.product.update({ where: { id }, data: { isActive } });
+    await this.prisma.auditLog.create({ data: { userId: actorId, action: 'commerce.product.status', entityType: 'Product', entityId: id, newValues: { isActive } } });
+    return product;
+  }
+
+  async updatePlan(id: string, data: { name?: string; description?: string; tierRank?: number; isActive?: boolean; entitlements?: Record<string, unknown> }, actorId: string) {
+    const existing = await this.prisma.subscriptionPlan.findUnique({ where: { id } });
+    if (!existing) throw new NotFoundException('PLAN_NOT_FOUND');
+    const entitlements = data.entitlements === undefined ? existing.entitlements : validatePlanEntitlements(data.entitlements);
+    const isActive = data.isActive ?? existing.isActive;
+    if (isActive) {
+      const count = await this.prisma.planPrice.count({ where: { planId: id, isActive: true, amountMinor: { gt: 0 }, currency: 'INR', billingInterval: { in: ['MONTHLY', 'YEARLY'] } } });
+      assertSellablePlan(entitlements, count);
+    }
+    const plan = await this.prisma.subscriptionPlan.update({ where: { id }, data: { name: data.name, description: data.description, tierRank: data.tierRank, isActive, entitlements: entitlements === null ? Prisma.DbNull : entitlements as Prisma.InputJsonValue } });
+    await this.prisma.auditLog.create({ data: { userId: actorId, action: 'commerce.plan.update', entityType: 'SubscriptionPlan', entityId: id, oldValues: { name: existing.name, description: existing.description, tierRank: existing.tierRank, isActive: existing.isActive, entitlements: existing.entitlements ?? {} } as Prisma.InputJsonValue, newValues: { name: plan.name, description: plan.description, tierRank: plan.tierRank, isActive: plan.isActive, entitlements: plan.entitlements ?? {} } as Prisma.InputJsonValue } });
+    return plan;
+  }
+
+  async createOrder(input: NewOrder, idempotencyKey: string) {
+    const key = idempotencyKey.trim();
+    if (key.length < 8 || key.length > 120) throw new BadRequestException('INVALID_IDEMPOTENCY_KEY');
+    const existing = await this.prisma.commerceOrder.findUnique({ where: { idempotencyKey: key } });
+    const requestHash = createHash('sha256').update(JSON.stringify({ ...input, ownerEmail: input.ownerEmail.trim().toLowerCase(), currency: input.currency.toUpperCase() })).digest('hex');
+    const accessSecret = process.env.ORDER_ACCESS_SECRET ?? process.env.JWT_SECRET;
+    if (!accessSecret || accessSecret.length < 32) throw new BadRequestException('ORDER_ACCESS_SECRET_NOT_CONFIGURED');
+    if (existing) {
+      if ((existing.planSnapshot as { requestHash?: string }).requestHash !== requestHash) throw new ConflictException('IDEMPOTENCY_KEY_REUSED');
+      const accessToken = createHmac('sha256', accessSecret).update(`${existing.id}:${key}`).digest('hex');
+      return { orderId: existing.id, accessToken, status: existing.status, amountMinor: existing.amountMinor, currency: existing.currency };
+    }
+    const plan = await this.prisma.subscriptionPlan.findFirst({ where: { key: input.planKey, isActive: true, product: { slug: input.productSlug, isActive: true } }, include: { product: true, prices: { where: { isActive: true, billingInterval: input.interval, currency: input.currency.toUpperCase() }, orderBy: { version: 'desc' }, take: 1 } } });
+    const price = plan?.prices[0];
+    if (!plan?.product || !price) throw new NotFoundException('PLAN_OR_PRICE_NOT_AVAILABLE');
+    const catalogProduct = plan.product;
+    const email = input.ownerEmail.trim().toLowerCase();
+    const account = await this.prisma.user.findUnique({ where: { email } });
+    if (account && (!account.isActive || !account.emailVerified || !account.passwordHash)) throw new ConflictException('OWNER_ACCOUNT_NOT_READY');
+    const customer = await this.prisma.commerceCustomer.upsert({ where: { email }, create: { email, name: input.ownerName.trim() }, update: { name: input.ownerName.trim() } });
+    const snapshot = { requestHash, planKey: plan.key, planName: plan.name, productSlug: catalogProduct.slug, billingInterval: price.billingInterval, amountMinor: price.amountMinor, currency: price.currency, entitlements: plan.entitlements ?? {} };
+    try {
+      const id = randomUUID();
+      const accessToken = createHmac('sha256', accessSecret).update(`${id}:${key}`).digest('hex');
+      const created = await this.prisma.$transaction(async (tx) => {
+        const order = await tx.commerceOrder.create({ data: { id, customerId: customer.id, productId: catalogProduct.id, planId: plan.id, priceId: price.id, organizationName: input.organizationName.trim(), organizationSlug: input.organizationSlug.trim().toLowerCase(), ownerName: input.ownerName.trim(), ownerEmail: email, planSnapshot: snapshot, amountMinor: price.amountMinor, currency: price.currency, idempotencyKey: key, accessTokenHash: createHash('sha256').update(accessToken).digest('hex') } });
+        await tx.commerceOrderItem.create({ data: { orderId: order.id, itemSnapshot: snapshot, quantity: 1, unitAmountMinor: price.amountMinor, totalAmountMinor: price.amountMinor, currency: price.currency } });
+        return order;
+      });
+      return { orderId: created.id, accessToken, status: created.status, amountMinor: created.amountMinor, currency: created.currency };
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+        const duplicate = await this.prisma.commerceOrder.findUnique({ where: { idempotencyKey: key } });
+        if (duplicate && (duplicate.planSnapshot as { requestHash?: string }).requestHash === requestHash) {
+          const accessToken = createHmac('sha256', accessSecret).update(`${duplicate.id}:${key}`).digest('hex');
+          return { orderId: duplicate.id, accessToken, status: duplicate.status, amountMinor: duplicate.amountMinor, currency: duplicate.currency };
+        }
+      }
+      throw error;
+    }
+  }
+
+  async createSubscriptionCheckoutSession(
+    user: { sub: string; email: string; orgId: string | null; role: string | null; permissions: string[] },
+    input: { planKey: string; priceId: string; action: SubscriptionCheckoutAction },
+    suppliedIdempotencyKey?: string,
+  ) {
+    if (!user.orgId || !['org_admin', 'hr_manager'].includes(user.role ?? '') || !user.permissions.includes('subscriptions.billing.manage')) {
+      throw new ForbiddenException('SUBSCRIPTION_BILLING_PERMISSION_REQUIRED');
+    }
+    if ((process.env.PAYMENT_PROVIDER_MODE ?? 'sandbox') !== 'payu') {
+      throw new BadRequestException('PAYU_SUBSCRIPTION_BILLING_NOT_CONFIGURED');
+    }
+    this.payuConfiguration();
+    const clientKey = suppliedIdempotencyKey?.trim() ?? '';
+    if (clientKey.length < 8 || clientKey.length > 120) throw new BadRequestException('INVALID_IDEMPOTENCY_KEY');
+    const organizationId = user.orgId;
+    const [organization, actor, current] = await Promise.all([
+      this.prisma.organization.findFirst({ where: { id: organizationId, deletedAt: null, status: 'ACTIVE' } }),
+      this.prisma.user.findUnique({ where: { id: user.sub }, select: { firstName: true, lastName: true, email: true } }),
+      this.prisma.tenantSubscription.findUnique({ where: { organizationId }, include: { plan: true, price: true } }),
+    ]);
+    if (!organization || !actor) throw new NotFoundException('ORGANIZATION_OR_BILLING_USER_NOT_FOUND');
+    const plan = await this.prisma.subscriptionPlan.findFirst({ where: { key: input.planKey, isActive: true, product: { slug: 'hrm', isActive: true } }, include: { product: true } });
+    if (!plan) throw new NotFoundException('SUBSCRIPTION_PLAN_UNAVAILABLE');
+    const price = await this.prisma.planPrice.findFirst({ where: { id: input.priceId, planId: plan.id, isActive: true, currency: 'INR' } });
+    if (!price || price.amountMinor <= 0) throw new BadRequestException('ACTIVE_INR_PRICE_REQUIRED');
+    if (price.billingInterval === BillingInterval.ONE_TIME) throw new BadRequestException('SUBSCRIPTION_REQUIRES_MONTHLY_OR_YEARLY_PRICE');
+
+    const lifecycle = current ? getSubscriptionLifecycle(current) : null;
+    let amountMinor = price.amountMinor;
+    if (input.action === 'SUBSCRIBE') {
+      const allowed = !current ||
+        current.status === SubscriptionStatus.CANCELLED ||
+        (current.status === SubscriptionStatus.TRIAL && lifecycle?.effectiveStatus === 'EXPIRED') ||
+        (current.status === SubscriptionStatus.TRIAL && !lifecycle?.accessRestricted);
+      if (!allowed) throw new ConflictException('SUBSCRIBE_REQUIRES_NO_ACTIVE_PAID_SUBSCRIPTION_OR_AN_OPEN_TRIAL');
+    } else if (input.action === 'RENEW') {
+      const renewable = Boolean(current && lifecycle && ['ACTIVE', 'PAST_DUE'].includes(lifecycle.effectiveStatus) && current.planId === plan.id && current.endsAt);
+      if (!renewable) throw new ConflictException('RENEWAL_REQUIRES_THE_CURRENT_PLAN_AND_AN_EXPIRING_OR_OVERDUE_SUBSCRIPTION');
+    } else {
+      if (!current || !lifecycle || lifecycle.effectiveStatus !== 'ACTIVE' || current.status !== SubscriptionStatus.ACTIVE) {
+        throw new ConflictException('UPGRADE_REQUIRES_AN_ACTIVE_SUBSCRIPTION');
+      }
+      if (plan.tierRank <= current.plan.tierRank) throw new BadRequestException('SELECT_A_HIGHER_RANKED_PLAN_TO_UPGRADE');
+      if (!current.price || current.price.billingInterval !== price.billingInterval || current.price.currency !== price.currency) {
+        throw new BadRequestException('UPGRADE_REQUIRES_A_MATCHING_CURRENT_BILLING_CYCLE_AND_CURRENCY');
+      }
+      amountMinor = price.amountMinor - current.price.amountMinor;
+      if (amountMinor <= 0) throw new BadRequestException('UPGRADE_PRICE_MUST_EXCEED_THE_CURRENT_CYCLE_PRICE');
+    }
+
+    const idempotencyKey = `subscription:${organizationId}:${createHash('sha256').update(clientKey).digest('hex').slice(0, 48)}`;
+    const requestHash = createHash('sha256').update(JSON.stringify({ organizationId, planId: plan.id, priceId: price.id, action: input.action, amountMinor, currentSubscriptionId: current?.id ?? null })).digest('hex');
+    const secret = process.env.ORDER_ACCESS_SECRET ?? process.env.JWT_SECRET;
+    if (!secret || secret.length < 32) throw new BadRequestException('ORDER_ACCESS_SECRET_NOT_CONFIGURED');
+
+    const existingOrder = await this.prisma.commerceOrder.findUnique({ where: { idempotencyKey } });
+    if (existingOrder) {
+      if (existingOrder.organizationId !== organizationId || (existingOrder.planSnapshot as { requestHash?: string }).requestHash !== requestHash) throw new ConflictException('IDEMPOTENCY_KEY_REUSED');
+      const accessToken = createHmac('sha256', secret).update(`${existingOrder.id}:${idempotencyKey}`).digest('hex');
+      const paymentSession = await this.createPaymentSession(existingOrder.id, accessToken);
+      return { orderId: existingOrder.id, accessToken, action: input.action, paymentSession };
+    }
+
+    const orderId = randomUUID();
+    const token = createHmac('sha256', secret).update(`${orderId}:${idempotencyKey}`).digest('hex');
+    const snapshot = {
+      requestHash, purpose: 'ORGANIZATION_SUBSCRIPTION', action: input.action,
+      organizationId, subscriptionId: current?.id ?? null, currentPlanId: current?.planId ?? null, currentPriceId: current?.priceId ?? null,
+      planId: plan.id, planKey: plan.key, planName: plan.name, priceId: price.id,
+      amountMinor, catalogAmountMinor: price.amountMinor, currentCycleAmountMinor: current?.price?.amountMinor ?? null,
+      currency: price.currency, billingInterval: price.billingInterval,
+      entitlements: plan.entitlements ?? {}, tierRank: plan.tierRank,
+      initiatedByUserId: user.sub,
+    } as Prisma.InputJsonValue;
+    const customer = await this.prisma.commerceCustomer.upsert({ where: { email: actor.email }, create: { email: actor.email, name: `${actor.firstName} ${actor.lastName}`.trim() || actor.email }, update: { name: `${actor.firstName} ${actor.lastName}`.trim() || actor.email } });
+    let order;
+    try {
+      order = await this.prisma.$transaction(async (tx) => {
+        const created = await tx.commerceOrder.create({ data: {
+          id: orderId, customerId: customer.id, productId: plan.product!.id, planId: plan.id, priceId: price.id,
+          organizationId, organizationName: organization.name, organizationSlug: organization.slug,
+          ownerName: `${actor.firstName} ${actor.lastName}`.trim() || actor.email, ownerEmail: actor.email,
+          planSnapshot: snapshot, amountMinor, currency: price.currency,
+          idempotencyKey, accessTokenHash: createHash('sha256').update(token).digest('hex'),
+        } });
+        await tx.commerceOrderItem.create({ data: { orderId: created.id, itemSnapshot: snapshot, quantity: 1, unitAmountMinor: amountMinor, totalAmountMinor: amountMinor, currency: price.currency } });
+        return created;
+      });
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+        const duplicate = await this.prisma.commerceOrder.findFirst({ where: { organizationId, status: CommerceOrderStatus.PENDING_PAYMENT }, orderBy: { createdAt: 'desc' } });
+        if (duplicate && (duplicate.planSnapshot as { requestHash?: string }).requestHash === requestHash) {
+          const duplicateToken = createHmac('sha256', secret).update(`${duplicate.id}:${duplicate.idempotencyKey}`).digest('hex');
+          return { orderId: duplicate.id, accessToken: duplicateToken, action: input.action, paymentSession: await this.createPaymentSession(duplicate.id, duplicateToken) };
+        }
+        throw new ConflictException('A subscription payment is already pending for this organization');
+      }
+      throw error;
+    }
+    const paymentSession = await this.createPaymentSession(order.id, token);
+    return { orderId: order.id, accessToken: token, action: input.action, paymentSession };
+  }
+
+  async createPaymentSession(orderId: string, accessToken: string) {
+    const order = await this.prisma.commerceOrder.findUnique({ where: { id: orderId } });
+    if (!order) throw new NotFoundException('ORDER_NOT_FOUND');
+    if (createHash('sha256').update(accessToken).digest('hex') !== order.accessTokenHash) throw new UnauthorizedException();
+    if (order.status !== CommerceOrderStatus.PENDING_PAYMENT) throw new ConflictException('ORDER_NOT_PAYABLE');
+    const mode = process.env.PAYMENT_PROVIDER_MODE ?? 'sandbox';
+    if (order.organizationId && mode !== 'payu') throw new BadRequestException('PAYU_REQUIRED_FOR_SUBSCRIPTION_PAYMENT');
+    if (mode === 'disabled') throw new BadRequestException('PAYMENT_PROVIDER_DISABLED');
+    if (mode === 'payu') return this.createPayuPaymentSession(order);
+    if (mode !== 'sandbox' || process.env.NODE_ENV === 'production') throw new BadRequestException('SANDBOX_PAYMENTS_DISABLED');
+    const previous = await this.prisma.commercePayment.findFirst({ where: { orderId, provider: 'sandbox', status: CommercePaymentStatus.PENDING } });
+    if (previous) return { provider: 'sandbox', paymentId: previous.providerPaymentId, checkoutUrl: previous.checkoutUrl, amountMinor: previous.amountMinor, currency: previous.currency };
+    const paymentId = `sandbox_${randomUUID()}`;
+    const base = (process.env.PUBLIC_APP_URL ?? 'http://localhost:3000').replace(/\/$/, '');
+    const payment = await this.prisma.commercePayment.create({ data: { orderId, provider: 'sandbox', providerPaymentId: paymentId, checkoutUrl: `${base}/checkout/sandbox?paymentId=${encodeURIComponent(paymentId)}`, amountMinor: order.amountMinor, currency: order.currency, status: CommercePaymentStatus.PENDING } });
+    return { provider: 'sandbox', paymentId: payment.providerPaymentId, checkoutUrl: payment.checkoutUrl, amountMinor: payment.amountMinor, currency: payment.currency };
+  }
+
+  private async createPayuPaymentSession(order: { id: string; orderId?: never; amountMinor: number; currency: string; ownerName: string; ownerEmail: string; organizationName: string }) {
+    const config = this.payuConfiguration();
+    if (order.currency !== 'INR') throw new BadRequestException('PAYU_SUPPORTS_INR_ONLY');
+    const previous = await this.prisma.commercePayment.findFirst({ where: { orderId: order.id, provider: 'payu', status: { in: [CommercePaymentStatus.CREATED, CommercePaymentStatus.PENDING] } } });
+    const paymentId = previous?.providerPaymentId ?? randomBytes(12).toString('hex');
+    if (!previous) await this.prisma.commercePayment.create({ data: { orderId: order.id, provider: 'payu', providerPaymentId: paymentId, checkoutUrl: config.paymentUrl, amountMinor: order.amountMinor, currency: order.currency, status: CommercePaymentStatus.PENDING } });
+    const [firstName = '', ...lastName] = order.ownerName.trim().split(/\s+/);
+    const fields: Record<string, string> = {
+      key: config.merchantKey,
+      txnid: paymentId,
+      amount: minorToPayuAmount(order.amountMinor),
+      productinfo: `MYR HRM ${order.organizationName}`.slice(0, 100),
+      firstname: firstName.slice(0, 60),
+      lastname: lastName.join(' ').slice(0, 60),
+      email: order.ownerEmail,
+      udf1: order.id,
+      udf2: '', udf3: '', udf4: '', udf5: '',
+      surl: config.successUrl,
+      furl: config.failureUrl,
+    };
+    fields.hash = payuRequestHash(fields, config.merchantSalt);
+    return { provider: 'payu', paymentId, checkoutUrl: config.paymentUrl, amountMinor: order.amountMinor, currency: order.currency, fields };
+  }
+
+  async completeSandboxPayment(paymentId: string, status: 'SUCCEEDED' | 'FAILED' | 'CANCELLED') {
+    if ((process.env.PAYMENT_PROVIDER_MODE ?? 'sandbox') !== 'sandbox' || process.env.NODE_ENV === 'production') throw new NotFoundException();
+    const payment = await this.prisma.commercePayment.findUnique({ where: { providerPaymentId: paymentId } });
+    if (!payment) throw new NotFoundException('PAYMENT_NOT_FOUND');
+    const event: PaymentEvent = { eventId: `sandbox_${randomUUID()}`, paymentId, orderId: payment.orderId, status, amountMinor: payment.amountMinor, currency: payment.currency };
+    const body = Buffer.from(JSON.stringify(event));
+    const timestamp = Math.floor(Date.now() / 1000).toString();
+    const secret = process.env.PAYMENT_WEBHOOK_SECRET;
+    if (!secret || secret.length < 32) throw new BadRequestException('SANDBOX_WEBHOOK_SECRET_NOT_CONFIGURED');
+    const signature = createHmac('sha256', secret).update(timestamp).update('.').update(body).digest('hex');
+    return this.processWebhook('sandbox', body, timestamp, signature);
+  }
+
+  private async verifyPayuTransaction(transactionId: string, expectedAmountMinor: number, expectedPayuReference?: string) {
+    const config = this.payuConfiguration();
+    const command = 'verify_payment';
+    const hash = payuCommandHash(config.merchantKey, command, transactionId, config.merchantSalt);
+    const body = new URLSearchParams({ key: config.merchantKey, command, var1: transactionId, hash });
+    let response: Response;
+    try {
+      response = await fetch(config.verifyPaymentUrl, {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body,
+        signal: AbortSignal.timeout(10000),
+      });
+    } catch {
+      throw new BadGatewayException('PAYU_VERIFICATION_UNAVAILABLE');
+    }
+    if (!response.ok) throw new BadGatewayException('PAYU_VERIFICATION_UNAVAILABLE');
+    let result: any;
+    try { result = await response.json(); } catch { throw new BadGatewayException('PAYU_VERIFICATION_INVALID_RESPONSE'); }
+    if (String(result?.status) !== '1') throw new BadGatewayException('PAYU_VERIFICATION_REJECTED');
+    const detail = result?.transaction_details?.[transactionId];
+    if (!detail || detail.txnid !== transactionId || payuAmountToMinor(detail.amount) !== expectedAmountMinor) {
+      throw new BadGatewayException('PAYU_VERIFICATION_MISMATCH');
+    }
+    if (expectedPayuReference && detail.mihpayid && String(detail.mihpayid) !== expectedPayuReference) {
+      throw new BadGatewayException('PAYU_VERIFICATION_MISMATCH');
+    }
+    const status = String(detail.status ?? '').toLowerCase();
+    const unmapped = String(detail.unmappedstatus ?? '').toLowerCase();
+    if (status === 'success' && unmapped === 'captured') return { status: 'SUCCEEDED' as const, providerReference: String(detail.mihpayid ?? '') };
+    if (status === 'failure' || status === 'failed') return { status: 'FAILED' as const, providerReference: String(detail.mihpayid ?? '') };
+    if (status === 'pending' || status === 'initiated' || (status === 'success' && unmapped !== 'captured')) return { status: 'PENDING' as const, providerReference: String(detail.mihpayid ?? '') };
+    throw new BadGatewayException('PAYU_VERIFICATION_STATUS_UNKNOWN');
+  }
+
+  private async applyVerifiedSubscriptionOrder(tx: Prisma.TransactionClient, order: Prisma.CommerceOrderGetPayload<{}>) {
+    const snapshot = order.planSnapshot as {
+      purpose?: string; action?: SubscriptionCheckoutAction; organizationId?: string; subscriptionId?: string | null;
+      currentPlanId?: string | null; currentPriceId?: string | null; planId?: string; priceId?: string;
+      amountMinor?: number; catalogAmountMinor?: number; currentCycleAmountMinor?: number | null;
+      currency?: string; billingInterval?: BillingInterval; entitlements?: Prisma.InputJsonValue; initiatedByUserId?: string;
+    };
+    if (snapshot.purpose !== 'ORGANIZATION_SUBSCRIPTION' || !order.organizationId || order.organizationId !== snapshot.organizationId ||
+      !snapshot.planId || !snapshot.priceId || !snapshot.action || !snapshot.billingInterval ||
+      order.planId !== snapshot.planId || order.priceId !== snapshot.priceId || order.amountMinor !== snapshot.amountMinor ||
+      order.currency !== snapshot.currency || order.amountMinor <= 0) {
+      throw new ConflictException('SUBSCRIPTION_ORDER_SNAPSHOT_INVALID');
+    }
+    const catalogPrice = await tx.planPrice.findUnique({ where: { id: snapshot.priceId } });
+    if (!catalogPrice || catalogPrice.planId !== snapshot.planId || catalogPrice.amountMinor !== snapshot.catalogAmountMinor ||
+      catalogPrice.currency !== snapshot.currency || catalogPrice.billingInterval !== snapshot.billingInterval) {
+      throw new ConflictException('SUBSCRIPTION_ORDER_CATALOG_MISMATCH');
+    }
+    const current = await tx.tenantSubscription.findUnique({ where: { organizationId: order.organizationId }, include: { plan: true, price: true } });
+    if ((current?.id ?? null) !== (snapshot.subscriptionId ?? null)) throw new ConflictException('SUBSCRIPTION_CHANGED_WHILE_PAYMENT_WAS_PENDING');
+
+    const now = new Date();
+    let startsAt = now;
+    let endsAt: Date | null = addBillingInterval(now, snapshot.billingInterval);
+    if (snapshot.action === 'RENEW') {
+      if (!current || current.planId !== snapshot.planId || current.price?.billingInterval !== snapshot.billingInterval || current.price.currency !== snapshot.currency) {
+        throw new ConflictException('SUBSCRIPTION_RENEWAL_TARGET_CHANGED');
+      }
+      startsAt = current.endsAt && current.endsAt > now ? current.endsAt : now;
+      endsAt = addBillingInterval(startsAt, snapshot.billingInterval);
+    } else if (snapshot.action === 'UPGRADE') {
+      if (!current || current.planId !== snapshot.currentPlanId || current.priceId !== snapshot.currentPriceId ||
+        !current.price || snapshot.amountMinor !== snapshot.catalogAmountMinor! - current.price.amountMinor || snapshot.amountMinor <= 0) {
+        throw new ConflictException('SUBSCRIPTION_UPGRADE_TARGET_CHANGED');
+      }
+      const targetPlan = await tx.subscriptionPlan.findUnique({ where: { id: snapshot.planId } });
+      if (!targetPlan || targetPlan.tierRank <= current.plan.tierRank) throw new ConflictException('SUBSCRIPTION_UPGRADE_RANK_CHANGED');
+      startsAt = current.startsAt;
+      endsAt = current.endsAt;
+    } else if (current && current.status !== SubscriptionStatus.TRIAL && current.status !== SubscriptionStatus.CANCELLED) {
+      throw new ConflictException('SUBSCRIPTION_CANNOT_BE_CONVERTED');
+    }
+
+    const nextValues = {
+      planId: snapshot.planId,
+      priceId: snapshot.priceId,
+      status: SubscriptionStatus.ACTIVE,
+      startsAt,
+      endsAt,
+      trialEndsAt: null,
+      suspensionReason: null,
+      entitlements: (snapshot.entitlements ?? {}) as Prisma.InputJsonValue,
+    };
+    const subscription = current
+      ? await tx.tenantSubscription.update({ where: { id: current.id }, data: nextValues })
+      : await tx.tenantSubscription.create({ data: { organizationId: order.organizationId, ...nextValues } });
+    await tx.tenantSubscriptionEvent.create({ data: {
+      organizationId: order.organizationId,
+      subscriptionId: subscription.id,
+      actorId: snapshot.initiatedByUserId,
+      action: `subscription.${snapshot.action!.toLowerCase()}.payment_verified`,
+      oldValues: current ? { planId: current.planId, priceId: current.priceId, status: current.status, startsAt: current.startsAt.toISOString(), endsAt: current.endsAt?.toISOString() ?? null } as Prisma.InputJsonValue : undefined,
+      newValues: { planId: subscription.planId, priceId: subscription.priceId, status: subscription.status, startsAt: subscription.startsAt.toISOString(), endsAt: subscription.endsAt?.toISOString() ?? null, amountMinor: order.amountMinor, currency: order.currency } as Prisma.InputJsonValue,
+    } });
+    await tx.auditLog.create({ data: {
+      userId: snapshot.initiatedByUserId,
+      organizationId: order.organizationId,
+      action: `subscription.${snapshot.action!.toLowerCase()}.payment_verified`,
+      entityType: 'TenantSubscription', entityId: subscription.id,
+      oldValues: current ? { planId: current.planId, status: current.status } as Prisma.InputJsonValue : undefined,
+      newValues: { planId: subscription.planId, priceId: subscription.priceId, status: subscription.status, verifiedOrderId: order.id } as Prisma.InputJsonValue,
+    } });
+    return subscription;
+  }
+
+  async processPayuNotification(fields: PayuFields) {
+    const config = this.payuConfiguration();
+    const transactionId = typeof fields.txnid === 'string' ? fields.txnid : '';
+    const suppliedHash = typeof fields.hash === 'string' ? fields.hash : '';
+    const callbackStatus = typeof fields.status === 'string' ? fields.status.toLowerCase() : '';
+    if (!transactionId || !suppliedHash || !['success', 'failure', 'pending'].includes(callbackStatus) || fields.key !== config.merchantKey ||
+      !safelyMatchesPayuHash(payuResponseHash(fields, config.merchantSalt), suppliedHash)) {
+      throw new UnauthorizedException('INVALID_PAYU_RESPONSE');
+    }
+    const payment = await this.prisma.commercePayment.findUnique({ where: { providerPaymentId: transactionId }, include: { order: true } });
+    if (!payment || payment.provider !== 'payu' || payment.currency !== 'INR' || payment.order.currency !== 'INR' ||
+      fields.udf1 !== payment.orderId || payuAmountToMinor(fields.amount) !== payment.amountMinor || payment.amountMinor !== payment.order.amountMinor) {
+      throw new BadRequestException('PAYU_TRANSACTION_MISMATCH');
+    }
+    const callbackReference = fields.mihpayid === undefined ? undefined : String(fields.mihpayid);
+    const verified = await this.verifyPayuTransaction(transactionId, payment.amountMinor, callbackReference);
+    const eventId = `${transactionId}:${verified.status}`;
+    const payloadHash = createHash('sha256').update(JSON.stringify(fields)).digest('hex');
+    try {
+      await this.prisma.$transaction(async (tx) => {
+        const event = await tx.paymentWebhookEvent.create({ data: { provider: 'payu', providerEventId: eventId, orderId: payment.orderId, eventType: verified.status, payloadHash } });
+        const current = await tx.commercePayment.findUnique({ where: { id: payment.id }, select: { status: true } });
+        if (current?.status !== CommercePaymentStatus.SUCCEEDED) {
+          const paymentStatus = verified.status === 'SUCCEEDED' ? CommercePaymentStatus.SUCCEEDED : verified.status === 'FAILED' ? CommercePaymentStatus.FAILED : CommercePaymentStatus.PENDING;
+          await tx.commercePayment.update({ where: { id: payment.id }, data: { status: paymentStatus, verifiedAt: verified.status === 'SUCCEEDED' ? new Date() : null } });
+          if (verified.status === 'SUCCEEDED') {
+            if (payment.order.organizationId) {
+              await this.applyVerifiedSubscriptionOrder(tx, payment.order);
+              await tx.commerceOrder.update({ where: { id: payment.orderId }, data: { status: CommerceOrderStatus.COMPLETED } });
+            } else {
+              await tx.commerceOrder.updateMany({ where: { id: payment.orderId, status: { in: [CommerceOrderStatus.PENDING_PAYMENT, CommerceOrderStatus.PAYMENT_FAILED] } }, data: { status: CommerceOrderStatus.PAID } });
+              await tx.commerceOutbox.createMany({ data: [{ orderId: payment.orderId, eventType: 'PAID_ORDER_PROVISIONING' }], skipDuplicates: true });
+            }
+          } else if (verified.status === 'FAILED' || verified.status === 'PENDING') {
+            if (payment.order.organizationId && verified.status === 'FAILED') await tx.commerceOrder.update({ where: { id: payment.orderId }, data: { status: CommerceOrderStatus.PAYMENT_FAILED } });
+          }
+        }
+        await tx.paymentWebhookEvent.update({ where: { id: event.id }, data: { processedAt: new Date() } });
+      });
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') return { accepted: true, duplicate: true, status: verified.status, transactionId };
+      throw error;
+    }
+    return { accepted: true, duplicate: false, status: verified.status, transactionId };
+  }
+
+  async processWebhook(provider: string, rawBody: Buffer, timestamp: string, signature: string) {
+    const secret = process.env.PAYMENT_WEBHOOK_SECRET;
+    const epoch = Number(timestamp);
+    if (!secret || secret.length < 32 || !Number.isInteger(epoch) || Math.abs(Date.now() / 1000 - epoch) > 300) throw new UnauthorizedException('INVALID_WEBHOOK');
+    const expected = createHmac('sha256', secret).update(timestamp).update('.').update(rawBody).digest();
+    let supplied: Buffer;
+    try { supplied = Buffer.from(signature, 'hex'); } catch { throw new UnauthorizedException('INVALID_WEBHOOK'); }
+    if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) throw new UnauthorizedException('INVALID_WEBHOOK');
+    let event: PaymentEvent;
+    try { event = JSON.parse(rawBody.toString('utf8')) as PaymentEvent; } catch { throw new BadRequestException('INVALID_WEBHOOK_BODY'); }
+    if (!event || typeof event !== 'object' || typeof event.eventId !== 'string' || !event.eventId || typeof event.paymentId !== 'string' || !event.paymentId || typeof event.orderId !== 'string' || !event.orderId || typeof event.currency !== 'string' || !/^[A-Z]{3}$/i.test(event.currency) || !Number.isSafeInteger(event.amountMinor) || !['SUCCEEDED', 'FAILED', 'CANCELLED'].includes(event.status)) throw new BadRequestException('INVALID_WEBHOOK_BODY');
+    const payment = await this.prisma.commercePayment.findUnique({ where: { providerPaymentId: event.paymentId }, include: { order: true } });
+    if (!payment || payment.orderId !== event.orderId || payment.provider !== provider || payment.amountMinor !== event.amountMinor || payment.currency !== event.currency.toUpperCase() || payment.order.amountMinor !== event.amountMinor || payment.order.currency !== event.currency.toUpperCase()) throw new BadRequestException('PAYMENT_MISMATCH');
+    const payloadHash = createHash('sha256').update(rawBody).digest('hex');
+    try {
+      await this.prisma.$transaction(async (tx) => {
+        await tx.paymentWebhookEvent.create({ data: { provider, providerEventId: event.eventId, orderId: event.orderId, eventType: event.status, payloadHash } });
+        if (payment.order.status !== CommerceOrderStatus.PENDING_PAYMENT && !(payment.order.status === CommerceOrderStatus.PAID && event.status === 'SUCCEEDED')) {
+          await tx.paymentWebhookEvent.update({ where: { provider_providerEventId: { provider, providerEventId: event.eventId } }, data: { processedAt: new Date() } });
+          return;
+        }
+        if (event.status === 'SUCCEEDED') {
+          await tx.commercePayment.update({ where: { id: payment.id }, data: { status: CommercePaymentStatus.SUCCEEDED, verifiedAt: new Date() } });
+          await tx.commerceOrder.update({ where: { id: payment.orderId }, data: { status: CommerceOrderStatus.PAID } });
+          await tx.commerceOutbox.createMany({ data: [{ orderId: payment.orderId, eventType: 'PAID_ORDER_PROVISIONING' }], skipDuplicates: true });
+        } else {
+          const paymentStatus = event.status === 'FAILED' ? CommercePaymentStatus.FAILED : CommercePaymentStatus.CANCELLED;
+          await tx.commercePayment.update({ where: { id: payment.id }, data: { status: paymentStatus } });
+          await tx.commerceOrder.update({ where: { id: payment.orderId }, data: { status: event.status === 'FAILED' ? CommerceOrderStatus.PAYMENT_FAILED : CommerceOrderStatus.CANCELLED } });
+        }
+        await tx.paymentWebhookEvent.update({ where: { provider_providerEventId: { provider, providerEventId: event.eventId } }, data: { processedAt: new Date() } });
+      });
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') return { accepted: true, duplicate: true };
+      throw error;
+    }
+    return { accepted: true, duplicate: false };
+  }
+
+  async getOrder(orderId: string, accessToken: string) {
+    const order = await this.prisma.commerceOrder.findUnique({ where: { id: orderId }, include: { payments: { select: { provider: true, status: true, amountMinor: true, currency: true, verifiedAt: true, createdAt: true } }, outboxEvents: { select: { status: true, attempts: true, lastError: true, updatedAt: true } } } });
+    if (!order) throw new NotFoundException('ORDER_NOT_FOUND');
+    const expected = Buffer.from(order.accessTokenHash, 'hex');
+    const supplied = Buffer.from(createHash('sha256').update(accessToken).digest('hex'), 'hex');
+    if (expected.length !== supplied.length || !timingSafeEqual(expected, supplied)) throw new UnauthorizedException();
+    const provisioning = await this.prisma.provisioningRequest.findUnique({
+      where: { orderId },
+      select: {
+        status: true,
+        organization: { select: {
+          id: true, name: true, slug: true, status: true,
+          tenantSubscription: { select: {
+            status: true, startsAt: true, endsAt: true,
+            plan: { select: { key: true, name: true } },
+          } },
+        } },
+      },
+    });
+    return { id: order.id, status: order.status, amountMinor: order.amountMinor, currency: order.currency, plan: order.planSnapshot, createdAt: order.createdAt, payments: order.payments.map(({ provider, status, amountMinor, currency, verifiedAt, createdAt }) => ({ provider, status, amountMinor, currency, verifiedAt, createdAt })), provisioning: { request: provisioning?.status ?? null, jobs: order.outboxEvents.map(({ status, attempts, lastError, updatedAt }) => ({ status, attempts, lastError, updatedAt })), organization: provisioning?.organization ?? null } };
+  }
+
+  async sandboxPaymentStatus(paymentId: string) {
+    const payment = await this.prisma.commercePayment.findUnique({ where: { providerPaymentId: paymentId }, include: { order: { select: { status: true, organizationId: true, organizationName: true, planSnapshot: true } } } });
+    if (!payment) throw new NotFoundException('PAYMENT_NOT_FOUND');
+    const snapshot = payment.order.planSnapshot as { planName?: string } | null;
+    return { paymentId: payment.providerPaymentId, orderId: payment.orderId, provider: payment.provider, amountMinor: payment.amountMinor, currency: payment.currency, verifiedAt: payment.verifiedAt, paymentStatus: payment.status, orderStatus: payment.order.status, organizationName: payment.order.organizationName, planName: snapshot?.planName ?? null, subscriptionPayment: Boolean(payment.order.organizationId), subscriptionAction: (snapshot as { action?: string } | null)?.action ?? null };
+  }
+
+  async processOutbox() {
+    if (this.polling || this.stopping) return;
+    this.polling = true;
+    let pollSucceeded = false;
+    try {
+      const job = await this.prisma.$transaction(async (tx) => {
+        const staleLock = new Date(Date.now() - 5 * 60 * 1000);
+        const candidate = await tx.commerceOutbox.findFirst({ where: { OR: [{ status: { in: [OutboxStatus.PENDING, OutboxStatus.RETRY_WAIT] }, nextAttemptAt: { lte: new Date() } }, { status: OutboxStatus.PROCESSING, lockedAt: { lt: staleLock } }] }, orderBy: { createdAt: 'asc' } });
+        if (!candidate) return null;
+        const claimed = await tx.commerceOutbox.updateMany({ where: { id: candidate.id, status: candidate.status, lockedAt: candidate.lockedAt }, data: { status: OutboxStatus.PROCESSING, lockedAt: new Date(), attempts: { increment: 1 } } });
+        return claimed.count === 1 ? tx.commerceOutbox.findUnique({ where: { id: candidate.id }, include: { order: { include: { plan: true } } } }) : null;
+      });
+      if (this.lastPollFailure) {
+        this.logger.log(JSON.stringify({ event: 'commerce.outbox.poll.recovered' }));
+        this.lastPollFailure = undefined;
+      }
+      this.consecutivePollFailures = 0;
+      if (!job) {
+        pollSucceeded = true;
+        return;
+      }
+      try {
+        if (job.order.status !== CommerceOrderStatus.PAID && job.order.status !== CommerceOrderStatus.PROVISIONING) throw new Error('ORDER_NOT_VERIFIED_PAID');
+        await this.prisma.commerceOrder.updateMany({ where: { id: job.orderId, status: CommerceOrderStatus.PAID }, data: { status: CommerceOrderStatus.PROVISIONING } });
+        await this.provisioning.provision({ orderId: job.orderId, organizationName: job.order.organizationName, organizationSlug: job.order.organizationSlug, ownerEmail: job.order.ownerEmail, ownerName: job.order.ownerName, planKey: job.order.plan.key, entitlements: (job.order.planSnapshot as { entitlements?: Record<string, unknown> }).entitlements }, `paid-order-${job.orderId}`);
+        await this.sendOnboardingEmails(job.order);
+        await this.prisma.$transaction([
+          this.prisma.commerceOrder.update({ where: { id: job.orderId }, data: { status: CommerceOrderStatus.COMPLETED } }),
+          this.prisma.commerceOutbox.update({ where: { id: job.id }, data: { status: OutboxStatus.COMPLETED, completedAt: new Date(), lockedAt: null, lastError: null } }),
+        ]);
+      } catch (error) {
+        const attempts = job.attempts;
+        const terminal = attempts >= 8;
+        const rawCode = error instanceof Error ? error.message : '';
+        const message = /^[A-Z][A-Z0-9_]{2,79}$/.test(rawCode) ? rawCode : 'PROVISIONING_FAILED';
+        const backoff = Math.min(3600, 5 * (2 ** Math.min(attempts, 9))) * (0.8 + Math.random() * 0.4);
+        await this.prisma.$transaction([
+          this.prisma.commerceOutbox.update({ where: { id: job.id }, data: { status: terminal ? OutboxStatus.DEAD_LETTER : OutboxStatus.RETRY_WAIT, nextAttemptAt: new Date(Date.now() + backoff * 1000), lockedAt: null, lastError: message } }),
+          this.prisma.commerceOrder.updateMany({ where: { id: job.orderId, status: CommerceOrderStatus.PROVISIONING }, data: { status: terminal ? CommerceOrderStatus.PROVISIONING_FAILED : CommerceOrderStatus.PAID } }),
+        ]);
+        this.logger.error(`Provisioning job ${job.id} ${terminal ? 'dead-lettered' : 'scheduled for retry'} (${message})`);
+      }
+      pollSucceeded = true;
+    } catch (error) {
+      this.consecutivePollFailures += 1;
+      const errorCode = error instanceof Prisma.PrismaClientKnownRequestError ? error.code : undefined;
+      const missingTable = errorCode === 'P2021' || (error instanceof Error && /CommerceOutbox.*does not exist|relation .*CommerceOutbox.*does not exist/i.test(error.message));
+      const reason = missingTable ? 'required_table_missing' : 'database_poll_failed';
+      if (reason !== this.lastPollFailure) {
+        this.lastPollFailure = reason;
+        this.logger.error(JSON.stringify({ event: 'commerce.outbox.poll.failed', reason, action: missingTable ? 'Apply pending Prisma migrations before processing commerce events.' : undefined }));
+      }
+    } finally {
+      this.polling = false;
+      if (!this.stopping) {
+        const delay = pollSucceeded
+          ? this.pollIntervalMs
+          : Math.min(60000, this.pollIntervalMs * (2 ** Math.min(this.consecutivePollFailures - 1, 5)));
+        this.scheduleOutboxPoll(delay);
+      }
+    }
+  }
+
+  async adminOrders() {
+    return this.prisma.commerceOrder.findMany({ orderBy: { createdAt: 'desc' }, take: 200, select: {
+      id: true, ownerEmail: true, organizationName: true, planSnapshot: true, amountMinor: true, currency: true, status: true, createdAt: true,
+      customer: { select: { email: true, name: true } },
+      payments: { select: { provider: true, providerPaymentId: true, status: true, amountMinor: true, currency: true, verifiedAt: true, createdAt: true } },
+      webhookEvents: { select: { providerEventId: true, eventType: true, receivedAt: true } },
+      outboxEvents: { select: { id: true, status: true, attempts: true, lastError: true, updatedAt: true } },
+      emailAttempts: { select: { id: true, kind: true, status: true, attempts: true, lastError: true, createdAt: true } },
+    } });
+  }
+  async adminPayments() { return this.prisma.commercePayment.findMany({ orderBy: { createdAt: 'desc' }, take: 200, select: { id: true, orderId: true, provider: true, providerPaymentId: true, status: true, amountMinor: true, currency: true, verifiedAt: true, createdAt: true } }); }
+
+  async devMailbox(email: string) {
+    if (process.env.NODE_ENV === 'production') throw new NotFoundException();
+    return this.developmentMailbox.filter((message) => message.recipient === email.toLowerCase()).map(({ recipient, subject, createdAt }) => ({ recipient, subject, createdAt }));
+  }
+
+  private async sendOnboardingEmails(order: { id: string; ownerEmail: string }) {
+    const messages = [{ kind: 'ORDER_CONFIRMATION', subject: `Payment confirmed for order ${order.id}`, text: `Your payment was confirmed. A Platform Admin will prepare your organization account. Order: ${order.id}` }];
+    for (const message of messages) {
+      try {
+        await this.deliverEmail(order.ownerEmail, message.subject, message.text);
+        await this.prisma.commerceEmailAttempt.create({ data: { orderId: order.id, kind: message.kind, recipient: order.ownerEmail, status: 'SENT', attempts: 1, sentAt: new Date() } });
+      } catch {
+        await this.prisma.commerceEmailAttempt.create({ data: { orderId: order.id, kind: message.kind, recipient: order.ownerEmail, status: 'FAILED', attempts: 1, lastError: 'EMAIL_DELIVERY_FAILED' } });
+        this.logger.warn(`Email delivery failed for order ${order.id} (${message.kind})`);
+      }
+    }
+  }
+
+  private async deliverEmail(to: string, subject: string, text: string, html?: string) {
+    const endpoint = process.env.EMAIL_PROVIDER_URL;
+    const apiKey = process.env.EMAIL_PROVIDER_API_KEY;
+    if (endpoint && apiKey) {
+      const response = await fetch(endpoint, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${apiKey}` }, body: JSON.stringify({ to, subject, text, ...(html ? { html } : {}) }), signal: AbortSignal.timeout(10000) });
+      if (!response.ok) throw new Error('EMAIL_PROVIDER_REJECTED');
+      return;
+    }
+    if (process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test') {
+      this.developmentMailbox.push({ recipient: to.toLowerCase(), subject, text, html, createdAt: new Date().toISOString() });
+      return;
+    }
+    throw new Error('EMAIL_PROVIDER_NOT_CONFIGURED');
+  }
+
+  async retryOutbox(id: string, actorId: string) {
+    const event = await this.prisma.commerceOutbox.findUnique({ where: { id }, include: { order: { include: { payments: true } } } });
+    if (!event || event.status !== OutboxStatus.DEAD_LETTER || !event.order.payments.some((p) => p.status === CommercePaymentStatus.SUCCEEDED && p.verifiedAt)) throw new ConflictException('JOB_NOT_RETRYABLE_OR_PAYMENT_UNVERIFIED');
+    await this.prisma.$transaction([
+      this.prisma.commerceOutbox.update({ where: { id }, data: { status: OutboxStatus.RETRY_WAIT, attempts: 0, nextAttemptAt: new Date(), lockedAt: null, lastError: null } }),
+      this.prisma.commerceOrder.update({ where: { id: event.orderId }, data: { status: CommerceOrderStatus.PAID } }),
+      this.prisma.auditLog.create({ data: { userId: actorId, action: 'commerce.provisioning.retry', entityType: 'CommerceOutbox', entityId: id, newValues: { orderId: event.orderId, paymentVerificationRequired: true } } }),
+    ]);
+    return { accepted: true };
+  }
+
+  async sendProvisioningWelcomeEmail(input: { orderId: string; organizationId: string; adminUserId: string; actorId: string; organizationName: string; loginEmail: string; temporaryPassword: string }) {
+    const order = await this.prisma.commerceOrder.findUnique({ where: { id: input.orderId }, include: { payments: true } });
+    if (!order || order.status !== CommerceOrderStatus.COMPLETED || !order.payments.some((payment) => payment.status === CommercePaymentStatus.SUCCEEDED && payment.verifiedAt)) throw new ConflictException('ORDER_NOT_COMPLETED_OR_PAYMENT_UNVERIFIED');
+    let loginUrl: string | null = null;
+    try {
+      const configuredAppUrl = process.env.PUBLIC_APP_URL?.trim();
+      const appUrl = configuredAppUrl || (process.env.NODE_ENV === 'production' ? null : 'http://localhost:3000');
+      if (appUrl) {
+        const parsedAppUrl = new URL(appUrl);
+        if (process.env.NODE_ENV === 'production' && parsedAppUrl.protocol !== 'https:') throw new Error('INSECURE_PUBLIC_APP_URL');
+        loginUrl = new URL('/login', parsedAppUrl).toString();
+      }
+    } catch {
+      loginUrl = null;
+    }
+    const support = process.env.SUPPORT_EMAIL?.trim();
+    const escapeHtml = (value: string) => value.replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]!);
+    const org = escapeHtml(input.organizationName);
+    const email = escapeHtml(input.loginEmail);
+    const password = escapeHtml(input.temporaryPassword);
+    const supportLine = support ? `<p style="color:#64748b">Need help? Contact <a href="mailto:${escapeHtml(support)}">${escapeHtml(support)}</a>.</p>` : '';
+    const subject = `Your MYR HRM account for ${input.organizationName}`;
+    const text = `Welcome to MYR HRM\n\nOrganization: ${input.organizationName}\nLogin email: ${input.loginEmail}\nTemporary password: ${input.temporaryPassword}\nSign in: ${loginUrl ?? ''}\n\nFor your security, you must change this temporary password the first time you sign in. It expires in 24 hours.`;
+    const html = `<!doctype html><html><body style="margin:0;background:#f7f8fa;font-family:Arial,sans-serif;color:#172033"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="padding:32px 12px"><tr><td align="center"><table role="presentation" width="600" cellspacing="0" cellpadding="0" style="max-width:600px;background:#fff;border:1px solid #e5e7eb;border-radius:12px"><tr><td style="padding:32px"><p style="margin:0;color:#4f46e5;font-weight:700;letter-spacing:.08em">MYR HRM</p><h1 style="font-size:24px;margin:24px 0 8px">Welcome to your HRM workspace</h1><p style="color:#475569">Your organization account is ready for first sign-in.</p><p><strong>Organization</strong><br>${org}</p><p><strong>Login email</strong><br>${email}</p><p><strong>Temporary password</strong><br><code style="display:inline-block;padding:10px 12px;background:#f1f5f9;border-radius:6px;font-size:16px">${password}</code></p><p>This temporary password expires in 24 hours and must be changed after you sign in. Do not share it.</p><p style="margin:28px 0"><a href="${escapeHtml(loginUrl ?? '')}" style="display:inline-block;background:#4f46e5;color:#fff;text-decoration:none;padding:12px 18px;border-radius:7px">Sign in to MYR HRM</a></p><p style="color:#64748b;font-size:13px">If the button does not work, visit ${escapeHtml(loginUrl ?? '')}.</p>${supportLine}</td></tr></table></td></tr></table></body></html>`;
+    const development = !process.env.EMAIL_PROVIDER_URL || !process.env.EMAIL_PROVIDER_API_KEY;
+    let status = 'FAILED';
+    try {
+      if (!loginUrl) throw new Error('PUBLIC_APP_URL_NOT_CONFIGURED');
+      await this.deliverEmail(input.loginEmail, subject, text, html);
+      status = development ? 'DEVELOPMENT_CAPTURED' : 'SENT';
+      await this.prisma.commerceEmailAttempt.create({ data: { orderId: order.id, kind: 'MANUAL_WELCOME', recipient: input.loginEmail, status, attempts: 1, sentAt: new Date() } });
+    } catch {
+      await this.prisma.commerceEmailAttempt.create({ data: { orderId: order.id, kind: 'MANUAL_WELCOME', recipient: input.loginEmail, status: 'FAILED', attempts: 1, lastError: loginUrl ? 'EMAIL_DELIVERY_FAILED' : 'PUBLIC_APP_URL_NOT_CONFIGURED' } });
+    }
+    const auditAction = status === 'FAILED' ? 'account.welcome_email.failed' : status === 'DEVELOPMENT_CAPTURED' ? 'account.welcome_email.development_captured' : 'account.welcome_email.sent';
+    await this.prisma.auditLog.create({ data: { userId: input.actorId, organizationId: input.organizationId, action: auditAction, entityType: 'User', entityId: input.adminUserId, newValues: { orderId: order.id, emailStatus: status, credentialIncluded: status !== 'FAILED' } } });
+    return { status, sent: status === 'SENT' || status === 'DEVELOPMENT_CAPTURED' };
+  }
+
+  async retryConfirmationEmail(orderId: string, actorId: string) {
+    const order = await this.prisma.commerceOrder.findUnique({ where: { id: orderId }, include: { payments: true } });
+    if (!order || (order.status !== CommerceOrderStatus.PAID && order.status !== CommerceOrderStatus.PROVISIONING && order.status !== CommerceOrderStatus.PROVISIONING_FAILED && order.status !== CommerceOrderStatus.COMPLETED) || !order.payments.some((p) => p.status === CommercePaymentStatus.SUCCEEDED && p.verifiedAt)) throw new ConflictException('ORDER_NOT_PAID_OR_PAYMENT_UNVERIFIED');
+    await this.prisma.auditLog.create({ data: { userId: actorId, action: 'commerce.confirmation_email.retry', entityType: 'CommerceOrder', entityId: orderId, newValues: { verifiedPaymentRequired: true } } });
+    try {
+      await this.deliverEmail(order.ownerEmail, `Payment confirmed for order ${order.id}`, `Your payment was confirmed. Workspace provisioning status: ${order.status}. Order: ${order.id}`);
+      await this.prisma.commerceEmailAttempt.create({ data: { orderId, kind: 'ORDER_CONFIRMATION', recipient: order.ownerEmail, status: 'SENT', attempts: 1, sentAt: new Date() } });
+      return { sent: true };
+    } catch {
+      await this.prisma.commerceEmailAttempt.create({ data: { orderId, kind: 'ORDER_CONFIRMATION', recipient: order.ownerEmail, status: 'FAILED', attempts: 1, lastError: 'EMAIL_DELIVERY_FAILED' } });
+      throw new ConflictException('EMAIL_DELIVERY_FAILED');
+    }
+  }
+}

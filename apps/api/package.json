@@ -3,8 +3,8 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "build": "nest build",
-    "dev": "nest start --watch",
+    "build": "node scripts/prisma.cjs generate && nest build",
+    "dev": "node scripts/dev-watch.cjs",
     "start": "node dist/main",
     "start:prod": "node dist/main",
     "lint": "eslint \"src/**/*.ts\"",
@@ -12,9 +12,14 @@
     "test": "jest",
     "test:watch": "jest --watch",
     "test:cov": "jest --coverage",
-    "prisma:generate": "prisma generate",
-    "prisma:migrate": "prisma migrate dev",
-    "prisma:studio": "prisma studio"
+    "prisma:generate": "node scripts/prisma.cjs generate",
+    "prisma:validate": "node scripts/prisma.cjs validate",
+    "prisma:migrate": "node scripts/prisma.cjs migrate dev",
+    "prisma:migrate:status": "node scripts/prisma.cjs migrate status",
+    "prisma:migrate:deploy": "node scripts/prisma.cjs migrate deploy",
+    "prisma:studio": "node scripts/prisma.cjs studio",
+    "demo:seed": "ts-node src/dev/seed-demo-accounts.ts",
+    "demo:seed:super-admin": "ts-node src/dev/seed-super-admin-data.ts"
   },
   "dependencies": {
     "@nestjs/common": "^11.0.0",

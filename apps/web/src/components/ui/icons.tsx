@@ -58,6 +58,14 @@ export function IconRecruitment(props: SVGProps<SVGSVGElement>) {
   );
 }
 
+export function IconVendors(props: SVGProps<SVGSVGElement>) {
+  return (
+    <svg role="img" aria-hidden="true" focusable="false" fill="none" viewBox="0 0 24 24" {...props}>
+      <path stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="m8 12 2.2 2.2a2 2 0 0 0 2.8 0l4-4M3 9l4-4 4 2-5 7-3-2m18-3-4-4-4 2 5 7 3-2M9 7l2-2a2 2 0 0 1 2 0l2 1m-8 9-1 1a1.5 1.5 0 0 0 2 2l1-1m1-1-1.5 1.5a1.5 1.5 0 0 0 2 2L14 18m0-1-1 1a1.5 1.5 0 0 0 2 2l1-1" />
+    </svg>
+  );
+}
+
 export function IconReports(props: SVGProps<SVGSVGElement>) {
   return (
     <svg role="img" aria-hidden="true" focusable="false" fill="none" viewBox="0 0 24 24" {...props}>

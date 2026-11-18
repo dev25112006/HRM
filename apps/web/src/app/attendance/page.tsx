@@ -4,6 +4,8 @@ import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
 import { fetchEmployees } from '@/lib/employees';
 import * as A from '@/lib/attendance';
+import { AttendanceProofCapture } from '@/components/attendance/AttendanceProofCapture';
+import { fetchMe } from '@/lib/auth';
 
 type AsyncAction = () => Promise<unknown>;
 
@@ -15,6 +17,7 @@ export default function AttendancePage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
+  const [canManage, setCanManage] = useState(false);
 
   const load = async () => {
     setLoading(true); setError(null);
@@ -39,6 +42,7 @@ export default function AttendancePage() {
     }
   };
   useEffect(() => { load(); }, []);
+  useEffect(() => { void fetchMe().then((user) => setCanManage(user.role === 'org_admin' || user.permissions.includes('attendance.manage'))).catch(() => setCanManage(false)); }, []);
 
   const correct = async (id: string) => {
     const reason = window.prompt('Reason for attendance correction (required):');
@@ -103,7 +107,7 @@ export default function AttendancePage() {
           ))}
         </div>
       )}
-      <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-card">
+      {canManage && <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-card">
         <h2 className="mb-4 text-base font-semibold text-slate-900">Quick actions</h2>
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
           <select className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700" value={employeeId} onChange={(e) => setEmployeeId(e.target.value)} aria-label="Employee">
@@ -114,6 +118,11 @@ export default function AttendancePage() {
           <Button variant="outline" onClick={() => action(() => A.checkOut({ employeeId }), 'Checked out successfully')} disabled={!employeeId}>Check out</Button>
         </div>
         {message && <div className="mt-3 text-sm text-slate-600">{message}</div>}
+      </div>}
+      <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-card">
+        <h2 className="mb-1 text-base font-semibold text-slate-900">Photo and location attendance</h2>
+        <p className="mb-4 text-sm text-slate-500">Capture a live photo and current location before submitting your punch.</p>
+        <AttendanceProofCapture employeeId={employeeId || undefined} onComplete={() => { setMessage('Attendance proof submitted successfully.'); void load(); }} />
       </div>
       {error && <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">{error}</div>}
       <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-card">

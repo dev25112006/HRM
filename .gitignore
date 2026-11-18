@@ -5,7 +5,10 @@ node_modules/
 
 # Build outputs
 dist/
+apps/api/dist-dev/
+apps/api/.dist-dev.watch.lock
 .next/
+.next-build/
 out/
 build/
 *.tsbuildinfo
@@ -36,6 +39,7 @@ docker-compose.override.yml
 
 # Prisma
 apps/api/prisma/migrations/*.sql.bak
+apps/api/private/attendance/
 
 # Coverage / tests
 coverage/
@@ -49,3 +53,42 @@ test-results/
 # Local development credentials (never commit)
 .dev-account
 
+# Local Next.js build and verification backups
+/apps/web/.next*/
+
+# Temporary backup files
+*.backup
+*.bak
+
+# Local debugging output
+/api-errors.txt
+/baseline.txt
+/check_output.txt
+/current_errors.txt
+/employee_errors*.txt
+/errors*.txt
+/info.txt
+/payroll_errors*.txt
+/ts_err.txt
+/tsout*.txt
+/web-errors.txt
+
+# Local debugging scripts and accidental temporary files
+/apps/api/check-pw.ts
+/apps/api/check-users.js
+/apps/api/check-orgs.js
+/bject System.Text.UTF8Encoding*
+/*DATABASE_URL*
+
+# Local debugging and temporary files
+/fix_dashboard.py
+/fix_layout.py
+/grep-err.ps1
+/ix.py
+/ix_layout.py
+/ix_login.py
+/query.sql
+/test-login.ps1
+/apps/web/src/temp/
+/apps/web/src/app/contact/page.txt
+/apps/web/src/app/onboarding/wizard.page.txt

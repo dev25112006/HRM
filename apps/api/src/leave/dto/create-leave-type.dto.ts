@@ -1,25 +1,30 @@
-import { IsString, IsOptional, IsBoolean, IsNumber, Min, Max } from 'class-validator';
+import { IsString, IsOptional, IsBoolean, IsNumber, Min, Max, IsNotEmpty, MaxLength } from 'class-validator';
+import { Transform } from 'class-transformer';
 
 export class CreateLeaveTypeDto {
   @IsString()
+  @IsNotEmpty()
+  @MaxLength(24)
+  @Transform(({ value }) => typeof value === 'string' ? value.trim().toUpperCase() : value)
   code!: string;
 
   @IsString()
+  @IsNotEmpty()
+  @MaxLength(100)
+  @Transform(({ value }) => typeof value === 'string' ? value.trim() : value)
   name!: string;
 
   @IsOptional()
   @IsString()
   description?: string;
 
-  @IsOptional()
   @IsBoolean()
-  paid?: boolean = true;
+  paid!: boolean;
 
-  @IsOptional()
   @IsNumber()
   @Min(0)
   @Max(9999.99)
-  annualEntitlementDays?: number;
+  annualEntitlementDays!: number;
 
   @IsOptional()
   @IsNumber()

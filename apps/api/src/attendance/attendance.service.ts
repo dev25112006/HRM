@@ -9,31 +9,33 @@ import { CreateShiftDto } from './dto/create-shift.dto';
 import { UpdateShiftDto } from './dto/update-shift.dto';
 import { AssignShiftDto } from './dto/assign-shift.dto';
 import { AttendanceStatus, AttendanceSource, Prisma } from '@prisma/client';
+import { AttendanceEvidenceStorage } from './attendance-evidence.storage';
+import { UploadedFile } from '../common/uploaded-file';
 
 @Injectable()
 export class AttendanceService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(private readonly prisma: PrismaService, private readonly evidence: AttendanceEvidenceStorage) {}
 
   private getOrgId(user: JwtPayload): string {
     if (!user.orgId) throw new ForbiddenException('No organization context');
     return user.orgId;
   }
 
-  private async resolveEmployee(user: JwtPayload, employeeId?: string) {
+  private async resolveEmployee(user: JwtPayload, employeeId?: string, delegatedPermission?: string) {
     const orgId = this.getOrgId(user);
-    if (employeeId) {
-      const employee = await this.prisma.employeeProfile.findFirst({
-        where: { id: employeeId, organizationId: orgId, deletedAt: null },
-        include: { user: { select: { id: true, timeZone: true, firstName: true, lastName: true, email: true } } },
-      });
-      if (!employee) throw new NotFoundException('Employee not found');
-      return { orgId, employee };
-    }
     const employee = await this.prisma.employeeProfile.findFirst({
-      where: { userId: user.sub, organizationId: orgId, deletedAt: null },
+      where: employeeId
+        ? { id: employeeId, organizationId: orgId, deletedAt: null }
+        : { userId: user.sub, organizationId: orgId, deletedAt: null },
       include: { user: { select: { id: true, timeZone: true, firstName: true, lastName: true, email: true } } },
     });
-    if (!employee) throw new NotFoundException('Employee profile not found');
+    if (!employee) throw new NotFoundException(employeeId ? 'Employee not found' : 'Employee profile not found');
+    if (
+      employee.userId !== user.sub &&
+      (!delegatedPermission || !user.permissions?.includes(delegatedPermission))
+    ) {
+      throw new ForbiddenException('You cannot access attendance for this employee');
+    }
     return { orgId, employee };
   }
 
@@ -82,8 +84,14 @@ export class AttendanceService {
     const diff = checkInAt.getTime() - allowed.getTime();
     return diff > 0 ? Math.round(diff / 60000) : 0;
   }
-  async checkIn(user: JwtPayload, dto: CheckInDto) {
-    const { orgId, employee } = await this.resolveEmployee(user, dto.employeeId);
+  async checkIn(user: JwtPayload, dto: CheckInDto, image?: UploadedFile, device?: string) {
+    const { orgId, employee } = await this.resolveEmployee(user, dto.employeeId, 'attendance.manage');
+    const hasLocation = dto.latitude !== undefined || dto.longitude !== undefined || dto.accuracy !== undefined;
+    if ((user.role === 'employee' || image || hasLocation) && (!image || dto.latitude === undefined || dto.longitude === undefined || dto.accuracy === undefined || !dto.locationCapturedAt)) {
+      throw new BadRequestException('Camera image and complete current location are required for this punch');
+    }
+    const locationAt = dto.locationCapturedAt ? new Date(dto.locationCapturedAt) : undefined;
+    if (locationAt && (!Number.isFinite(locationAt.getTime()) || Math.abs(Date.now() - locationAt.getTime()) > 5 * 60 * 1000)) throw new BadRequestException('Location capture must be current; please capture again');
     const timeZone = this.employeeTimeZone(employee);
     const date = dto.date || this.toDateOnly(new Date(), timeZone);
     const existing = await this.prisma.attendanceRecord.findUnique({
@@ -96,13 +104,21 @@ export class AttendanceService {
     const lateMinutes = this.calculateLateMinutes(checkInAt, shift, timeZone, date);
     const status = lateMinutes > 0 ? AttendanceStatus.LATE : AttendanceStatus.PRESENT;
 
-    return this.prisma.attendanceRecord.create({
+    const imageRef = image ? await this.evidence.save(image) : undefined;
+    try {
+    const created = await this.prisma.$transaction(async (tx) => {
+    const createdRecord = await tx.attendanceRecord.create({
       data: {
         organizationId: orgId,
         employeeProfileId: employee.id,
         shiftId: shift?.id,
         date: new Date(`${date}T00:00:00Z`),
         checkInAt,
+        checkInImageRef: imageRef,
+        checkInLatitude: dto.latitude,
+        checkInLongitude: dto.longitude,
+        checkInAccuracy: dto.accuracy,
+        checkInDevice: device?.slice(0, 500),
         status,
         lateMinutes,
         source: dto.source ?? AttendanceSource.SELF_SERVICE,
@@ -113,10 +129,21 @@ export class AttendanceService {
         shift: { select: { id: true, name: true, startTime: true, endTime: true } },
       },
     });
+    await tx.auditLog.create({ data: { userId: user.sub, organizationId: orgId, action: 'attendance.check_in', entityType: 'AttendanceRecord', entityId: createdRecord.id, newValues: { employeeProfileId: employee.id, hasImage: !!imageRef, hasLocation: dto.latitude !== undefined && dto.longitude !== undefined } } });
+    return createdRecord;
+    });
+    return created;
+    } catch (error) { if (imageRef) await this.evidence.remove(imageRef); throw error; }
   }
 
-  async checkOut(user: JwtPayload, dto: CheckOutDto) {
-    const { orgId, employee } = await this.resolveEmployee(user, dto.employeeId);
+  async checkOut(user: JwtPayload, dto: CheckOutDto, image?: UploadedFile, device?: string) {
+    const { orgId, employee } = await this.resolveEmployee(user, dto.employeeId, 'attendance.manage');
+    const hasLocation = dto.latitude !== undefined || dto.longitude !== undefined || dto.accuracy !== undefined;
+    if ((image || hasLocation || dto.locationCapturedAt) && (dto.latitude === undefined || dto.longitude === undefined || dto.accuracy === undefined || !dto.locationCapturedAt)) {
+      throw new BadRequestException('If location evidence is supplied, provide complete current location details');
+    }
+    const locationAt = dto.locationCapturedAt ? new Date(dto.locationCapturedAt) : undefined;
+    if (locationAt && (!Number.isFinite(locationAt.getTime()) || Math.abs(Date.now() - locationAt.getTime()) > 5 * 60 * 1000)) throw new BadRequestException('Location capture must be current; please capture again');
     const openRecord = await this.prisma.attendanceRecord.findFirst({
       where: { organizationId: orgId, employeeProfileId: employee.id, checkOutAt: null },
       orderBy: { date: 'desc' },
@@ -139,14 +166,30 @@ export class AttendanceService {
       if (checkOutAt < actualEnd && status !== AttendanceStatus.LATE) status = AttendanceStatus.EARLY_LEAVE;
     }
 
-    return this.prisma.attendanceRecord.update({
-      where: { id: openRecord.id },
-      data: { checkOutAt, status, notes: dto.notes ?? openRecord.notes },
+    const imageRef = image ? await this.evidence.save(image) : undefined;
+    try {
+    const updated = await this.prisma.$transaction(async (tx) => {
+    const updatedRecord = await tx.attendanceRecord.update({
+      // Optimistic state guard prevents two simultaneous requests from closing the same punch.
+      where: { id: openRecord.id, checkOutAt: null },
+      data: { checkOutAt, status, notes: dto.notes ?? openRecord.notes, checkOutImageRef: imageRef, checkOutLatitude: dto.latitude, checkOutLongitude: dto.longitude, checkOutAccuracy: dto.accuracy, checkOutDevice: device?.slice(0, 500) },
       include: {
         employeeProfile: { include: { user: { select: { firstName: true, lastName: true, email: true } } } },
         shift: { select: { id: true, name: true, startTime: true, endTime: true } },
       },
     });
+    await tx.auditLog.create({ data: { userId: user.sub, organizationId: orgId, action: 'attendance.check_out', entityType: 'AttendanceRecord', entityId: updatedRecord.id, newValues: { employeeProfileId: employee.id, hasImage: !!imageRef, hasLocation: dto.latitude !== undefined && dto.longitude !== undefined } } });
+    return updatedRecord;
+    });
+    return updated;
+    } catch (error) { if (imageRef) await this.evidence.remove(imageRef); throw error; }
+  }
+
+  async readEvidence(user: JwtPayload, id: string, punch: 'check-in' | 'check-out') {
+    const record = await this.findOne(user, id);
+    const imageRef = punch === 'check-in' ? record.checkInImageRef : record.checkOutImageRef;
+    if (!imageRef) throw new NotFoundException('Attendance evidence not found');
+    return { data: await this.evidence.read(imageRef), contentType: imageRef.endsWith('.png') ? 'image/png' : imageRef.endsWith('.webp') ? 'image/webp' : 'image/jpeg' };
   }
 
   async findAll(user: JwtPayload, query: QueryAttendanceDto) {
@@ -156,7 +199,14 @@ export class AttendanceService {
     const skip = (page - 1) * pageSize;
 
     const where: Prisma.AttendanceRecordWhereInput = { organizationId: orgId };
-    if (query.employeeId) where.employeeProfileId = query.employeeId;
+    if (query.employeeId || !user.permissions?.includes('attendance.manage')) {
+      const { employee } = await this.resolveEmployee(
+        user,
+        query.employeeId,
+        'attendance.manage',
+      );
+      where.employeeProfileId = employee.id;
+    }
     if (query.status) where.status = query.status;
     if (query.dateFrom || query.dateTo) {
       where.date = {};
@@ -200,7 +250,13 @@ export class AttendanceService {
   async findOne(user: JwtPayload, id: string) {
     const orgId = this.getOrgId(user);
     const record = await this.prisma.attendanceRecord.findFirst({
-      where: { id, organizationId: orgId },
+      where: {
+        id,
+        organizationId: orgId,
+        ...(!user.permissions?.includes('attendance.manage')
+          ? { employeeProfile: { userId: user.sub } }
+          : {}),
+      },
       include: {
         employeeProfile: { include: { user: { select: { firstName: true, lastName: true, email: true } }, department: { select: { id: true, name: true } } } },
         shift: { select: { id: true, name: true, startTime: true, endTime: true, crossesMidnight: true, gracePeriodMinutes: true } },
@@ -267,10 +323,21 @@ export class AttendanceService {
 
   async summary(user: JwtPayload, date?: string) {
     const orgId = this.getOrgId(user);
+    const canViewOrganization = user.role !== 'employee' && (user.permissions?.some((permission) => ['attendance.view', 'attendance.manage'].includes(permission)) ?? false);
+    const employee = canViewOrganization ? undefined : (await this.resolveEmployee(user)).employee;
     const targetDate = date || new Date().toISOString().slice(0, 10);
     const dateValue = new Date(`${targetDate}T00:00:00Z`);
-    const records = await this.prisma.attendanceRecord.findMany({ where: { organizationId: orgId, date: dateValue } });
-    const totalEmployees = await this.prisma.employeeProfile.count({ where: { organizationId: orgId, deletedAt: null } });
+    const records = await this.prisma.attendanceRecord.findMany({
+      where: {
+        organizationId: orgId,
+        date: dateValue,
+        ...(employee ? { employeeProfileId: employee.id } : {}),
+      },
+    });
+    const totalEmployees = employee
+      ? 1
+      : await this.prisma.employeeProfile.count({ where: { organizationId: orgId, deletedAt: null } });
+    const checkedInCount = records.filter((record) => record.checkInAt !== null).length;
     const counts = records.reduce((acc, record) => {
       acc[record.status] = (acc[record.status] || 0) + 1;
       return acc;
@@ -285,16 +352,16 @@ export class AttendanceService {
       onLeave: counts.ON_LEAVE || 0,
       halfDay: counts.HALF_DAY || 0,
       earlyLeave: counts.EARLY_LEAVE || 0,
-      notCheckedIn: Math.max(0, totalEmployees - records.length),
+      notCheckedIn: Math.max(0, totalEmployees - checkedInCount),
     };
   }
 
   async employeeHistory(user: JwtPayload, employeeId: string, query: QueryAttendanceDto) {
-    const { orgId } = await this.resolveEmployee(user, employeeId);
+    const { orgId, employee } = await this.resolveEmployee(user, employeeId, 'attendance.manage');
     const page = query.page ?? 1;
     const pageSize = query.pageSize ?? 20;
     const skip = (page - 1) * pageSize;
-    const where: Prisma.AttendanceRecordWhereInput = { organizationId: orgId, employeeProfileId: employeeId };
+    const where: Prisma.AttendanceRecordWhereInput = { organizationId: orgId, employeeProfileId: employee.id };
     if (query.status) where.status = query.status;
     if (query.dateFrom || query.dateTo) {
       where.date = {};
@@ -334,4 +401,3 @@ export class AttendanceService {
     return this.prisma.employeeShiftAssignment.create({ data: { organizationId: orgId, employeeProfileId: dto.employeeId, shiftId: dto.shiftId, effectiveFrom: new Date(`${dto.effectiveFrom}T00:00:00Z`), effectiveTo: dto.effectiveTo ? new Date(`${dto.effectiveTo}T00:00:00Z`) : null } });
   }
 }
-

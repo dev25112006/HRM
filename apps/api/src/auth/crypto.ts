@@ -7,16 +7,31 @@ export function hashPassword(password: string): string {
 }
 
 export function verifyPassword(password: string, stored: string): boolean {
+  // Try scrypt format first: scrypt:salt:hash
   const parts = stored.split(':');
-  if (parts.length !== 3 || parts[0] !== 'scrypt') return false;
-  const salt = parts[1] as string;
-  const hash = parts[2] as string;
-  const derived = crypto.scryptSync(password, salt, 64).toString('hex');
-  try {
-    return crypto.timingSafeEqual(Buffer.from(hash, 'hex'), Buffer.from(derived, 'hex'));
-  } catch {
-    return false;
+  if (parts.length === 3 && parts[0] === 'scrypt') {
+    const salt = parts[1];
+    const hash = parts[2];
+    if (!salt || !hash) return false;
+    try {
+      const derived = crypto.scryptSync(password, salt, 64).toString('hex');
+      return crypto.timingSafeEqual(Buffer.from(hash, 'hex'), Buffer.from(derived, 'hex'));
+    } catch {
+      return false;
+    }
   }
+
+  // Legacy SHA-256 hexadecimal hash support
+  if (stored.length === 64) {
+    const computed = crypto.createHash('sha256').update(password).digest('hex');
+    try {
+      return crypto.timingSafeEqual(Buffer.from(stored, 'hex'), Buffer.from(computed, 'hex'));
+    } catch {
+      return false;
+    }
+  }
+
+  return false;
 }
 
 export function randomToken(bytes = 32): string {
@@ -33,6 +48,8 @@ export interface JwtPayload {
   orgId: string | null;
   role: string | null;
   permissions: string[];
+  sid?: string;
+  mustChangePassword?: boolean;
   iat: number;
   exp: number;
 }

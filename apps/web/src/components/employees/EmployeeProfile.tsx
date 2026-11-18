@@ -2,9 +2,8 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
-import { useParams, useRouter } from 'next/navigation';
-import { getEmployee, updateEmployeeStatus, type Employee } from '@/lib/employeeStore';
-import { EMPLOYEE_REFERENCE_DATA } from '@/lib/employeeMockData';
+import { useParams } from 'next/navigation';
+import { fetchEmployee, updateEmployeeStatus, type Employee } from '@/lib/employees';
 import { PageHeader } from '@/components/ui/PageHeader';
 import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
@@ -13,7 +12,6 @@ import { Avatar } from '@/components/ui/Avatar';
 import { Tabs } from '@/components/ui/Tabs';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { ErrorState } from '@/components/ui/EmptyState';
-import { IconEdit, IconUser, IconCalendar, IconLocation, IconMail, IconPhone, IconUsers, IconDocument, IconChevronRight } from '@/components/ui/icons';
 
 const STATUS_VARIANT: Record<string, 'success' | 'warning' | 'danger'> = {
   ACTIVE: 'success',
@@ -37,37 +35,53 @@ const formatDate = (iso: string | null): string => {
 };
 
 export default function EmployeeProfile() {
-  const params = useParams<{ id: string }>();
-  const router = useRouter();
+  const params = useParams<{ id: string | undefined }>();
+  const employeeId = params?.id;
+
   const [employee, setEmployee] = useState<Employee | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [statusChanging, setStatusChanging] = useState(false);
+  const [statusChangeError, setStatusChangeError] = useState<string | null>(null);
 
   const load = useCallback(() => {
     setLoading(true);
     setError(null);
-    getEmployee(params.id as string)
-      .then(setEmployee)
-      .catch((err) => setError(err instanceof Error ? err.message : 'Failed to load employee'))
-      .finally(() => setLoading(false));
-  }, [params.id]);
+    if (employeeId) {
+      fetchEmployee(employeeId)
+        .then(setEmployee)
+        .catch((err) => setError(err instanceof Error ? err.message : 'Failed to load employee'))
+    } else {
+      setError('Employee ID is required');
+    }
+    setLoading(false);
+  }, [employeeId]);
 
   useEffect(() => {
     load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [params.id]);
+  }, [employeeId]);
+
+  // ... rest stays the same
 
   const handleStatusChange = async (status: Employee['employmentStatus']) => {
-    if (!employee) return;
-    await updateEmployeeStatus(employee.id, status);
-    setEmployee((prev) => prev ? { ...prev, employmentStatus: status } : null);
-    load();
+    if (!employee || statusChanging) return;
+    setStatusChanging(true);
+    setStatusChangeError(null);
+    try {
+      const updatedEmployee = await updateEmployeeStatus(employee.id, status);
+      setEmployee(updatedEmployee);
+    } catch (err) {
+      setStatusChangeError(
+        err instanceof Error ? err.message : 'Failed to update employee status',
+      );
+    } finally {
+      setStatusChanging(false);
+    }
   };
 
-  const fullName = employee ? `${employee.firstName} ${employee.lastName}` : '';
-  const formattedDepartment = employee
-    ? EMPLOYEE_REFERENCE_DATA.departments.find((d) => d.name === employee.department)?.name || employee.department
-    : '';
+  const fullName = employee ? `${employee.user.firstName} ${employee.user.lastName}` : '';
+  const formattedDepartment = employee?.department?.name ?? '—';
 
   return (
     <div className="space-y-6">
@@ -87,10 +101,15 @@ export default function EmployeeProfile() {
 
       {!loading && !error && employee && (
         <div className="space-y-6">
+          {statusChangeError && (
+            <div className="rounded-xl border border-danger/20 bg-danger/5 px-4 py-3 text-sm text-danger" role="alert">
+              {statusChangeError}
+            </div>
+          )}
           <Card className="overflow-hidden">
             <div className="flex flex-col gap-4 sm:flex-row sm:items-end">
               <div className="flex flex-col items-center gap-3 sm:flex-row">
-                <Avatar name={fullName} src={employee.avatarUrl} size="xl" />
+                <Avatar name={fullName} src={employee.user.avatarUrl ?? null} size="xl" />
                 <div className="space-y-1 text-center sm:text-left">
                   <h1 className="text-2xl font-semibold tracking-tight text-foreground">{fullName}</h1>
                   <p className="text-sm text-muted-foreground">
@@ -103,16 +122,20 @@ export default function EmployeeProfile() {
               <div className="flex flex-wrap gap-2 sm:justify-end">
                 <Link href={`/employees/${employee.id}/edit`}>
                   <Button variant="outline" size="sm">
-                    <IconEdit className="h-4 w-4" />
                     Edit
                   </Button>
                 </Link>
                 <Button
                   variant={employee.employmentStatus === 'ACTIVE' ? 'danger' : 'solid'}
                   size="sm"
+                  disabled={statusChanging}
                   onClick={() => handleStatusChange(employee.employmentStatus === 'ACTIVE' ? 'TERMINATED' : 'ACTIVE')}
                 >
-                  {employee.employmentStatus === 'ACTIVE' ? 'Deactivate' : 'Reactivate'}
+                  {statusChanging
+                    ? 'Updating…'
+                    : employee.employmentStatus === 'ACTIVE'
+                      ? 'Deactivate'
+                      : 'Reactivate'}
                 </Button>
               </div>
             </div>
@@ -120,10 +143,10 @@ export default function EmployeeProfile() {
 
           <Tabs
             items={[
-              { id: 'overview', label: 'Overview' },
-              { id: 'employment', label: 'Employment' },
-              { id: 'documents', label: 'Documents' },
-              { id: 'activity', label: 'Activity' },
+              { id: 'overview', label: 'Overview', content: <Link href="#overview" className="text-sm text-primary hover:underline">View overview details</Link> },
+              { id: 'employment', label: 'Employment', content: <Link href="#employment" className="text-sm text-primary hover:underline">View employment details</Link> },
+              { id: 'documents', label: 'Documents', content: <Link href="#documents" className="text-sm text-primary hover:underline">View document details</Link> },
+              { id: 'activity', label: 'Activity', content: <Link href="#activity" className="text-sm text-primary hover:underline">View activity details</Link> },
             ]}
             defaultTab="overview"
           />
@@ -132,10 +155,10 @@ export default function EmployeeProfile() {
             <section id="overview">
               <Card title="Personal information">
                 <dl className="grid gap-4 sm:grid-cols-2">
-                  <InfoRow label="Date of birth" value={formatDate(employee.dateOfBirth)} />
+                  <InfoRow label="Date of birth" value={formatDate(employee.dateOfBirth ?? null)} />
                   <InfoRow label="Gender" value={employee.gender ? employee.gender.replace(/_/g, ' ') : '—'} />
-                  <InfoRow label="Phone" value={employee.phone ?? '—'} />
-                  <InfoRow label="Email" value={employee.email} />
+                  <InfoRow label="Phone" value={employee.user.phone ?? '—'} />
+                  <InfoRow label="Email" value={employee.user.email} />
                 </dl>
               </Card>
             </section>
@@ -143,21 +166,20 @@ export default function EmployeeProfile() {
             <section id="contact">
               <Card title="Contact information">
                 <dl className="grid gap-4 sm:grid-cols-2">
-                  <InfoRow label="Work location" value={employee.workLocation ?? '—'} />
-                  <InfoRow label="Country" value={employee.address.country ?? '—'} />
-                  <InfoRow label="City / State" value={`${employee.address.city ?? '—'}, ${employee.address.state ?? '—'}`} />
-                  <InfoRow label="Postal code" value={employee.address.postalCode ?? '—'} />
+                  <InfoRow label="Branch" value={employee.branch?.name ?? '—'} />
+                  <InfoRow label="Department" value={employee.department?.name ?? '—'} />
+                  <InfoRow label="Designation" value={employee.designation?.name ?? '—'} />
+                  <InfoRow label="Reporting manager" value={employee.manager?.user ? `${employee.manager.user.firstName} ${employee.manager.user.lastName}` : '—'} />
                 </dl>
               </Card>
             </section>
 
             <section id="emergency">
               <Card title="Emergency contact">
-                <dl className="grid gap-4 sm:grid-cols-2">
-                  <InfoRow label="Name" value={employee.emergencyContact.name ?? '—'} />
-                  <InfoRow label="Relationship" value={employee.emergencyContact.relationship ?? '—'} />
-                  <InfoRow label="Phone" value={employee.emergencyContact.phone ?? '—'} />
-                </dl>
+                <EmptyState
+                  title="Emergency contact unavailable"
+                  description="Emergency contact details are not included in the employee profile API response."
+                />
               </Card>
             </section>
           </div>
@@ -167,67 +189,35 @@ export default function EmployeeProfile() {
             <Card title="Employment information">
               <dl className="grid gap-4 sm:grid-cols-2">
                 <InfoRow label="Employee ID" value={employee?.employeeId ?? '—'} />
-                <InfoRow label="Joining date" value={formatDate(employee?.joiningDate ?? null)} />
+                <InfoRow label="Joining date" value={formatDate(employee.hireDate)} />
                 <InfoRow label="Employment type" value={employee?.employmentType?.replace(/_/g, ' ') ?? '—'} />
-                <InfoRow label="Work location" value={employee?.workLocation ?? '—'} />
+                <InfoRow label="Branch" value={employee.branch?.name ?? '—'} />
                 <InfoRow label="Department" value={formattedDepartment} />
-                <InfoRow label="Designation" value={employee?.designation ?? '—'} />
-                <InfoRow label="Reporting manager" value={employee?.manager ?? '—'} />
+                <InfoRow label="Designation" value={employee.designation?.name ?? '—'} />
+                <InfoRow label="Reporting manager" value={employee.manager?.user ? `${employee.manager.user.firstName} ${employee.manager.user.lastName}` : '—'} />
               </dl>
             </Card>
           </section>
 
           <section id="documents">
             <Card title="Documents">
-              {employee?.documents && employee.documents.length > 0 ? (
-                <ul className="space-y-3">
-                  {employee.documents.map((doc) => (
-                    <li key={doc.id} className="flex items-center justify-between gap-4 rounded-xl border border-border p-3">
-                      <div>
-                        <p className="text-sm font-medium text-foreground">{doc.name}</p>
-                        <p className="text-xs text-muted-foreground">{doc.fileType} · {formatBytes(doc.fileSize)}</p>
-                        <p className="text-xs text-muted-foreground">Uploaded {formatDate(doc.uploadedAt)}</p>
-                      </div>
-                      <div className="flex gap-2">
-                        <Button variant="ghost" size="sm">Preview</Button>
-                        <Button variant="outline" size="sm">Download</Button>
-                      </div>
-                    </li>
-                  ))}
-                </ul>
-              ) : (
-                <EmptyState
-                  title="No documents"
-                  description="This employee has no uploaded documents."
-                  action={<Button variant="outline" size="sm">Upload document</Button>}
-                />
-              )}
-              <p className="mt-2 text-xs text-muted-foreground">Documents are managed via the employee document module and are not persisted to a backend.</p>
+              <EmptyState
+                title="Documents unavailable"
+                description="Document details are not included in the employee profile API response."
+              />
             </Card>
           </section>
 
           <section id="activity">
             <Card title="Activity timeline">
-              {employee?.activities && employee.activities.length > 0 ? (
-                <ol className="space-y-4">
-                  {employee.activities.map((act) => (
-                    <li key={act.id} className="flex gap-3">
-                      <span className="flex h-2 w-2 shrink-0 rounded-full bg-primary" />
-                      <div className="min-w-0">
-                        <p className="text-sm text-foreground">
-                          <span className="font-medium">{act.actor}</span> {act.action}
-                        </p>
-                        <p className="text-xs text-muted-foreground">{act.time} · {act.entity}</p>
-                      </div>
-                    </li>
-                  ))}
-                </ol>
-              ) : (
-                <EmptyState title="No activity" description="There is no recent activity recorded for this employee." />
-              )}
+              <EmptyState
+                title="Activity unavailable"
+                description="Activity details are not included in the employee profile API response."
+              />
             </Card>
           </section>
         </div>
+      </div>
       )}
     </div>
   );
@@ -241,11 +231,3 @@ function InfoRow({ label, value }: { label: string; value: string }) {
     </div>
   );
 }
-
-function formatBytes(bytes: number): string {
-  if (bytes === 0) return '0 B';
-  const units = ['B', 'KB', 'MB', 'GB'];
-  const i = Math.floor(Math.log(bytes) / Math.log(1024));
-  return `${(bytes / Math.pow(1024, i)).toFixed(i === 0 ? 0 : 1)} ${units[i]}`;
-}
-

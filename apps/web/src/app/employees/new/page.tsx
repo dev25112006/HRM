@@ -3,11 +3,6 @@
 import { EmployeeForm } from '@/components/employees/EmployeeForm';
 
 export default function NewEmployeePage() {
-  return <EmployeeForm mode="create" />;
-}
-import { EmployeeForm } from '@/components/employees/EmployeeForm';
-
-export default function NewEmployeePage() {
   return (
     <div className="space-y-6">
       <div>

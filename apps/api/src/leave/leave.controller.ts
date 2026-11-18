@@ -1,4 +1,4 @@
-import {
+﻿import {
   Controller,
   Get,
   Post,
@@ -8,6 +8,7 @@ import {
   Query,
   Req,
   ParseUUIDPipe,
+  ForbiddenException,
 } from '@nestjs/common';
 import { AuthenticatedRequest } from '../auth/auth.types';
 import { JwtPayload } from '../auth/crypto';
@@ -27,6 +28,21 @@ import { QueryLeaveApplicationsDto } from './dto/query-leave-applications.dto';
 @Controller('leave')
 export class LeaveController {
   constructor(private readonly service: LeaveService) {}
+
+ private requireAnyPermission(
+  req: AuthenticatedRequest,
+  ...permissions: string[]
+): void {
+  const userPermissions = req.user?.permissions ?? [];
+
+  const hasPermission = permissions.some((permission) =>
+    userPermissions.includes(permission),
+  );
+
+  if (!hasPermission) {
+    throw new ForbiddenException('Insufficient permissions');
+  }
+}
 
   // ---- Leave types ----
 
@@ -57,14 +73,14 @@ export class LeaveController {
   // ---- Leave balances ----
 
   @Get('balances')
-  @Permissions('leave.view')
   listBalances(@Req() req: AuthenticatedRequest, @Query() query: QueryLeaveBalancesDto) {
+    this.requireAnyPermission(req, 'leave.view', 'leave.manage.balances');
     return this.service.listBalances(req.user as JwtPayload, query);
   }
 
   @Get('balances/:employeeId')
-  @Permissions('leave.view')
   employeeBalances(@Req() req: AuthenticatedRequest, @Param('employeeId', ParseUUIDPipe) employeeId: string) {
+    this.requireAnyPermission(req, 'leave.view', 'leave.manage.balances');
     return this.service.getEmployeeBalances(req.user as JwtPayload, employeeId);
   }
 
@@ -77,14 +93,14 @@ export class LeaveController {
   // ---- Leave applications ----
 
   @Get('applications')
-  @Permissions('leave.view')
   listApplications(@Req() req: AuthenticatedRequest, @Query() query: QueryLeaveApplicationsDto) {
+    this.requireAnyPermission(req, 'leave.view', 'leave.approve');
     return this.service.listApplications(req.user as JwtPayload, query);
   }
 
   @Get('applications/:id')
-  @Permissions('leave.view')
   getApplication(@Req() req: AuthenticatedRequest, @Param('id', ParseUUIDPipe) id: string) {
+    this.requireAnyPermission(req, 'leave.view', 'leave.approve');
     return this.service.getApplication(req.user as JwtPayload, id);
   }
 
@@ -122,7 +138,6 @@ export class LeaveController {
   }
 
   @Post('applications/:id/cancel')
-  @Permissions('leave.cancel')
   cancelApplication(
     @Req() req: AuthenticatedRequest,
     @Param('id', ParseUUIDPipe) id: string,
@@ -132,3 +147,4 @@ export class LeaveController {
   }
 
 }
+

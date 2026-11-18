@@ -11,9 +11,16 @@ export type AuthUser = {
   lastName: string;
   avatarUrl?: string | null;
   role: string | null;
-  organization: OrganizationRef;
+  organization: OrganizationRef | null;
   permissions: string[];
+  mustChangePassword: boolean;
 };
+
+export type DemoRoleKey =
+  | 'platform_admin'
+  | 'org_admin'
+  | 'hr_manager'
+  | 'employee';
 
 export interface MeResponse {
   user: {
@@ -23,9 +30,10 @@ export interface MeResponse {
     lastName: string;
     avatarUrl?: string | null;
   };
-  organization: { id: string; name: string; slug: string };
+  organization: { id: string; name: string; slug: string } | null;
   role: string | null;
   permissions: string[];
+  mustChangePassword?: boolean;
 }
 
 export class AuthError extends Error {
@@ -44,7 +52,7 @@ function mapMe(body: unknown): AuthUser {
     throw new AuthError('Malformed /auth/me response');
   }
   const user = isRecord(body.user) ? body.user : {};
-  const org = isRecord(body.organization) ? body.organization : {};
+  const org = isRecord(body.organization) ? body.organization : null;
   return {
     id: String(user.id ?? ''),
     email: String(user.email ?? ''),
@@ -52,21 +60,24 @@ function mapMe(body: unknown): AuthUser {
     lastName: String(user.lastName ?? ''),
     avatarUrl: (user.avatarUrl as string | null | undefined) ?? null,
     role: body.role == null ? null : String(body.role),
-    organization: {
-      id: String(org.id ?? ''),
-      name: String(org.name ?? 'Unknown'),
-      slug: String(org.slug ?? ''),
-    },
+    organization: org
+      ? {
+          id: String(org.id ?? ''),
+          name: String(org.name ?? 'Unknown'),
+          slug: String(org.slug ?? ''),
+        }
+      : null,
     permissions: Array.isArray(body.permissions) ? body.permissions.map(String) : [],
+    mustChangePassword: body.mustChangePassword === true,
   };
 }
 
-export async function login(email: string, password: string): Promise<AuthUser> {
+export async function login(email: string, password: string, rememberMe = true): Promise<AuthUser> {
   const res = await fetch(`${API_BASE_URL}/auth/login`, {
     method: 'POST',
     credentials: 'include',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ email, password }),
+    body: JSON.stringify({ email, password, rememberMe }),
   });
   if (!res.ok) {
     let msg = 'Login failed';
@@ -77,6 +88,69 @@ export async function login(email: string, password: string): Promise<AuthUser> 
       }
     } catch {}
     throw new AuthError(Array.isArray(msg) ? msg.join(', ') : msg);
+  }
+  const body: MeResponse = (await res.json()) as MeResponse;
+  return mapMe(body);
+}
+
+export async function requestPasswordReset(email: string): Promise<void> {
+  const res = await fetch(`${API_BASE_URL}/auth/password/forgot`, {
+    method: 'POST',
+    credentials: 'include',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email }),
+  });
+  if (!res.ok) {
+    let message = 'Unable to submit the password reset request.';
+    try {
+      const body: unknown = await res.json();
+      if (isRecord(body)) message = String(body.message ?? body.error ?? message);
+    } catch { /* Keep the safe fallback for a non-JSON error. */ }
+    throw new AuthError(Array.isArray(message) ? message.join(', ') : message);
+  }
+}
+
+export async function resetPassword(token: string, password: string, confirmPassword: string): Promise<void> {
+  const res = await fetch(`${API_BASE_URL}/auth/password/reset`, {
+    method: 'POST',
+    credentials: 'include',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ token, password, confirmPassword }),
+  });
+  if (!res.ok) {
+    let message = 'This password reset link is invalid or expired.';
+    try {
+      const body: unknown = await res.json();
+      if (isRecord(body)) message = String(body.message ?? body.error ?? message);
+    } catch { /* Keep the safe fallback for a non-JSON error. */ }
+    throw new AuthError(Array.isArray(message) ? message.join(', ') : message);
+  }
+}
+
+export async function changeFirstLoginPassword(currentPassword: string, password: string, confirmPassword: string): Promise<void> {
+  const response = await apiFetch('/auth/password/change-first-login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ currentPassword, password, confirmPassword }) });
+  if (!response.ok) {
+    let message = 'Unable to change the temporary password.';
+    try { const body: unknown = await response.json(); if (isRecord(body)) message = String(body.message ?? body.error ?? message); } catch { /* Use the safe fallback. */ }
+    throw new AuthError(Array.isArray(message) ? message.join(', ') : message);
+  }
+}
+
+export async function demoLogin(role: DemoRoleKey): Promise<AuthUser> {
+  const res = await apiFetch('/auth/demo-login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ role }),
+  });
+  if (!res.ok) {
+    let message = 'Demo login failed';
+    try {
+      const body: unknown = await res.json();
+      if (isRecord(body)) message = String(body.message ?? body.error ?? message);
+    } catch {
+      // Keep the endpoint-specific fallback when an error body is not JSON.
+    }
+    throw new AuthError(Array.isArray(message) ? message.join(', ') : message);
   }
   const body: MeResponse = (await res.json()) as MeResponse;
   return mapMe(body);
@@ -94,4 +168,3 @@ export async function fetchMe(): Promise<AuthUser> {
   const body: MeResponse = (await res.json()) as MeResponse;
   return mapMe(body);
 }
-
