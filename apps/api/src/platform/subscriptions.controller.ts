@@ -24,6 +24,7 @@ class SubscriptionCheckoutDto {
   @IsUUID() priceId!: string;
   @IsIn(['SUBSCRIBE', 'RENEW', 'UPGRADE']) action!: 'SUBSCRIBE' | 'RENEW' | 'UPGRADE';
 }
+class ScheduleDowngradeDto { @IsIn(['professional', 'enterprise']) planKey!: string; }
 
 @Controller('subscriptions')
 @UseGuards(RolesGuard)
@@ -61,11 +62,27 @@ export class SubscriptionsController {
   }
 
   @Post('checkout')
-  @Roles('org_admin', 'hr_manager')
+  @Roles('org_admin')
   @Permissions('subscriptions.billing.manage')
   async checkout(@Req() req: AuthenticatedRequest, @Headers('idempotency-key') idempotencyKey: string | undefined, @Body() dto: SubscriptionCheckoutDto) {
     if (!req.user?.orgId) throw new ForbiddenException();
     return this.commerce.createSubscriptionCheckoutSession(req.user, dto, idempotencyKey);
+  }
+
+  @Post('downgrade')
+  @Roles('org_admin')
+  @Permissions('subscriptions.billing.manage')
+  async scheduleDowngrade(@Req() req: AuthenticatedRequest, @Body() dto: ScheduleDowngradeDto) {
+    if (!req.user?.orgId) throw new ForbiddenException();
+    return this.subscriptionsService.scheduleDowngrade(req.user.orgId, req.user.sub, dto.planKey);
+  }
+
+  @Post('downgrade/cancel')
+  @Roles('org_admin')
+  @Permissions('subscriptions.billing.manage')
+  async cancelDowngrade(@Req() req: AuthenticatedRequest) {
+    if (!req.user?.orgId) throw new ForbiddenException();
+    return this.subscriptionsService.cancelDowngrade(req.user.orgId, req.user.sub);
   }
 
   @Get(':orgId')

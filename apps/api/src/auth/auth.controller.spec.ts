@@ -36,10 +36,12 @@ describe('AuthController (e2e)', () => {
     prisma = {
       user: { findUnique: jest.fn() },
       organizationMembership: { findFirst: jest.fn() },
+      tenantSubscription: { findUnique: jest.fn().mockResolvedValue(null) },
       session: { create: jest.fn(), findFirst: jest.fn(), update: jest.fn(), updateMany: jest.fn() },
     };
     prisma.user.findUnique.mockResolvedValue(baseUser);
     prisma.organizationMembership.findFirst.mockResolvedValue(membership);
+    prisma.session.findFirst.mockResolvedValue({ id: 'session-1' });
 
     const moduleFixture: TestingModule = await Test.createTestingModule({
       controllers: [AuthController],
@@ -57,7 +59,7 @@ describe('AuthController (e2e)', () => {
 
   function bearerToken(): string {
     return signJwt(
-      { sub: 'user-1', email: 'jane@example.com', orgId: 'org-1', role: 'admin', permissions: ['employees.view'] },
+      { sub: 'user-1', email: 'jane@example.com', orgId: 'org-1', role: 'admin', permissions: ['employees.view'], sid: 'session-1' },
       JWT_SECRET,
       60,
     );
@@ -87,6 +89,27 @@ describe('AuthController (e2e)', () => {
           expect(res.body.permissions).toEqual(['employees.view']);
         });
     });
+
+    it('rejects /me when the token session has been revoked', async () => {
+      prisma.session.findFirst.mockResolvedValueOnce(null);
+      await request(app.getHttpServer())
+        .get('/auth/me')
+        .set('Cookie', [`access_token=${encodeURIComponent(bearerToken())}`])
+        .expect(401);
+    });
+
+    it('rejects a signed legacy token without a session id', async () => {
+      const sessionlessToken = signJwt(
+        { sub: 'user-1', email: 'jane@example.com', orgId: 'org-1', role: 'admin', permissions: ['employees.view'] },
+        JWT_SECRET,
+        60,
+      );
+      await request(app.getHttpServer())
+        .get('/auth/me')
+        .set('Cookie', [`access_token=${encodeURIComponent(sessionlessToken)}`])
+        .expect(401);
+      expect(prisma.user.findUnique).not.toHaveBeenCalled();
+    });
   });
 
   describe('POST /auth/login validation', () => {
@@ -102,6 +125,23 @@ describe('AuthController (e2e)', () => {
         .post('/auth/login')
         .send({ email: 'not-an-email', password: 'secret' })
         .expect(400);
+    });
+
+    it('rejects oversized passwords before password hashing', async () => {
+      const auth = app.get(AuthService);
+      const login = jest.spyOn(auth, 'login');
+      await request(app.getHttpServer())
+        .post('/auth/login')
+        .send({ email: 'jane@example.com', password: 'x'.repeat(1025) })
+        .expect(400);
+      expect(login).not.toHaveBeenCalled();
+
+      const reset = jest.spyOn(auth, 'resetPassword');
+      await request(app.getHttpServer())
+        .post('/auth/password/reset')
+        .send({ token: 'a'.repeat(64), password: 'x'.repeat(1025), confirmPassword: 'x'.repeat(1025) })
+        .expect(400);
+      expect(reset).not.toHaveBeenCalled();
     });
   });
 
@@ -180,6 +220,56 @@ describe('AuthController (e2e)', () => {
             cookie.includes('SameSite=Lax'),
         ),
       ).toBe(true);
+    });
+
+    it('passes the access session id to logout so concurrent refresh rotation cannot preserve a session', async () => {
+      const accessToken = signJwt(
+        { sub: 'user-1', email: 'jane@example.com', orgId: 'org-1', role: 'admin', permissions: [], sid: 'session-1' },
+        JWT_SECRET,
+        60,
+      );
+      const res = await request(app.getHttpServer())
+        .post('/auth/logout')
+        .set('Cookie', [`access_token=${encodeURIComponent(accessToken)}`, 'refresh_token=old-refresh-token'])
+        .expect(201);
+
+      expect(prisma.session.updateMany).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 'session-1', userId: 'user-1', revokedAt: null } }));
+      expect(res.headers['set-cookie']).toEqual(expect.arrayContaining([expect.stringContaining('access_token=;'), expect.stringContaining('refresh_token=;')]));
+    });
+  });
+
+  describe('production cookie settings', () => {
+    it('sets host-only HttpOnly Secure SameSite=None cookies and never returns session tokens in JSON', async () => {
+      const previousNodeEnv = process.env.NODE_ENV;
+      const previousSameSite = process.env.AUTH_COOKIE_SAME_SITE;
+      process.env.NODE_ENV = 'production';
+      process.env.AUTH_COOKIE_SAME_SITE = 'none';
+      const auth = app.get(AuthService);
+      jest.spyOn(auth, 'login').mockResolvedValue({
+        accessToken: 'access-secret-test-value', refreshToken: 'refresh-secret-test-value',
+        user: { id: 'user-1', email: 'jane@example.com', firstName: 'Jane', lastName: 'Doe' },
+        organization: org, role: 'org_admin', permissions: [], mustChangePassword: false, sessionId: 'session-1',
+      });
+      try {
+        const response = await request(app.getHttpServer()).post('/auth/login').send({ email: 'jane@example.com', password: 'test-password' }).expect(201);
+        const cookies = (response.headers['set-cookie'] ?? []) as string[];
+        expect(cookies).toHaveLength(3);
+        for (const name of ['access_token=', 'refresh_token=', 'remember_me=']) {
+          const cookie = cookies.find((value) => value.startsWith(name));
+          expect(cookie).toContain('HttpOnly');
+          expect(cookie).toContain('Secure');
+          expect(cookie).toContain('SameSite=None');
+        }
+        expect(cookies.every((cookie) => !cookie.includes('Domain='))).toBe(true);
+        expect(JSON.stringify(response.body)).not.toContain('access-secret-test-value');
+        expect(JSON.stringify(response.body)).not.toContain('refresh-secret-test-value');
+      } finally {
+        jest.restoreAllMocks();
+        if (previousNodeEnv === undefined) delete process.env.NODE_ENV;
+        else process.env.NODE_ENV = previousNodeEnv;
+        if (previousSameSite === undefined) delete process.env.AUTH_COOKIE_SAME_SITE;
+        else process.env.AUTH_COOKIE_SAME_SITE = previousSameSite;
+      }
     });
   });
 

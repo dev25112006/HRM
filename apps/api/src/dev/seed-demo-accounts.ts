@@ -69,6 +69,7 @@ const TENANT_ROLE_PERMISSIONS = {
 const PLATFORM_PERMISSION_KEYS = [
   'platform.tenants.view',
   'platform.tenants.manage',
+  'platform.plans.manage',
   'platform.users.view',
   'platform.users.manage',
   'platform.documents.view',

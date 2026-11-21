@@ -90,7 +90,12 @@ export function AppShell({
     if (pathname === '/vendors' || pathname.startsWith('/vendors/')) return 'vendors.view';
     return null;
   })();
-  const routeDenied = Boolean(user && requiredPermission && user.role !== 'org_admin' && !user.permissions.includes(requiredPermission));
+  const requiredModule = pathname.startsWith('/vendors') ? 'vendors'
+    : pathname.startsWith('/documents') ? 'documents'
+      : pathname.startsWith('/ai-assistant') ? 'ai-reporting'
+        : pathname === '/reports' ? 'reports'
+          : null;
+  const routeDenied = Boolean(user && ((requiredPermission && user.role !== 'org_admin' && !user.permissions.includes(requiredPermission)) || (requiredModule && user.planModules != null && !user.planModules.includes(requiredModule))));
 
   // Restore sidebar preference.
   useEffect(() => {
@@ -227,29 +232,25 @@ export function AppShell({
           onMenuClick={() =>
             setSidebarOpen((value) => !value)
           }
-          sidebarCollapsed={sidebarCollapsed}
-          onToggleSidebar={() =>
-            setSidebarCollapsed((value) => !value)
-          }
           user={user}
           onLogout={handleLogout}
         />
 
-        <div className="border-b border-border bg-background/80 px-4 py-2 backdrop-blur md:px-6">
-          <div className="mx-auto w-full max-w-7xl">
+        <div className="min-w-0 border-b border-border bg-background/80 px-4 py-2 backdrop-blur md:px-6">
+          <div className="w-full min-w-0">
             <Breadcrumbs />
           </div>
         </div>
 
         {(user?.role === 'org_admin' || user?.role === 'hr_manager') && <DashboardSubscriptionBar />}
 
-        <main className="flex-1 px-4 py-6 md:px-6 lg:px-8">
+        <main className="min-w-0 flex-1 px-4 py-6 sm:px-5 lg:px-6">
           {authLoading && !user ? (
-            <div className="mx-auto w-full max-w-7xl text-sm text-muted-foreground">
+            <div className="w-full min-w-0 text-sm text-muted-foreground">
               Checking session...
             </div>
           ) : (
-            <div className="mx-auto w-full max-w-7xl">
+            <div className="w-full min-w-0">
               {routeDenied ? (
                 <section className="rounded-xl border border-border bg-card p-6" role="alert">
                   <h1 className="text-xl font-semibold">Access denied</h1>

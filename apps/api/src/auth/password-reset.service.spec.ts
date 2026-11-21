@@ -45,7 +45,9 @@ describe('AuthService password reset', () => {
 
     await expect(service.requestPasswordReset(' Jane@Example.Test ')).resolves.toEqual({ accepted: true });
     const message = JSON.parse(String(send.mock.calls[0][1]?.body)) as { text: string };
-    const token = new URL(message.text.match(/https:\/\/[^\s]+/)![0]).searchParams.get('token')!;
+    const resetUrl = new URL(message.text.match(/https:\/\/[^\s]+/)![0]);
+    const token = new URLSearchParams(resetUrl.hash.slice(1)).get('token')!;
+    expect(resetUrl.searchParams.has('token')).toBe(false);
     expect(token).toMatch(/^[a-f0-9]{64}$/);
     const insert = tx.$executeRaw.mock.calls[1][0] as { values: unknown[] };
     expect(insert.values).toContain(sha256(token));

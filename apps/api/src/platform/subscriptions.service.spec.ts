@@ -1,0 +1,60 @@
+import { SubscriptionsService } from './subscriptions.service';
+
+describe('SubscriptionsService scheduled downgrades', () => {
+  const endsAt = new Date(Date.now() + 86_400_000);
+  let service: SubscriptionsService;
+  let prisma: any;
+  let current: any;
+  let events: any[];
+
+  beforeEach(() => {
+    current = { id: 'sub-1', organizationId: 'org-1', planId: 'enterprise-id', priceId: 'enterprise-price', status: 'ACTIVE', endsAt, startsAt: new Date(), plan: { id: 'enterprise-id', key: 'enterprise', name: 'Enterprise', tierRank: 2, entitlements: { maxUsers: 100 } }, price: { id: 'enterprise-price', amountMinor: 50000, currency: 'INR', billingInterval: 'MONTHLY' }, entitlements: { maxUsers: 100 } };
+    events = [];
+    const tx = {
+      tenantSubscription: { findUnique: jest.fn(async () => current) },
+      organizationMembership: { count: jest.fn().mockResolvedValue(10) },
+      commerceOrder: { create: jest.fn() },
+      commercePayment: { create: jest.fn() },
+      subscriptionPlan: { findFirst: jest.fn(async () => ({ id: 'professional-id', key: 'professional', name: 'Professional', tierRank: 1, entitlements: { maxUsers: 20 }, prices: [{ id: 'professional-price', amountMinor: 12000 }] })) },
+      tenantSubscriptionEvent: {
+        findFirst: jest.fn(async ({ where }: any) => events.filter((event) => event.organizationId === where.organizationId && event.subscriptionId === where.subscriptionId && where.action.in.includes(event.action)).sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())[0] ?? null),
+        create: jest.fn(async ({ data }: any) => { const event = { ...data, id: `event-${events.length + 1}`, createdAt: data.createdAt ?? new Date() }; events.push(event); return event; }),
+      },
+    };
+    prisma = { ...tx, $transaction: jest.fn(async (fn: any) => fn(tx)), tenantSubscription: tx.tenantSubscription };
+    service = new SubscriptionsService(prisma);
+  });
+
+  it('schedules and replaces a downgrade without changing the active subscription or charging', async () => {
+    await service.scheduleDowngrade('org-1', 'admin', 'professional');
+    await service.scheduleDowngrade('org-1', 'admin', 'professional');
+    expect(events).toHaveLength(2);
+    expect(current.planId).toBe('enterprise-id');
+    expect(events[1].newValues.effectiveAt).toBe(endsAt.toISOString());
+    expect(prisma.$transaction.mock.calls).toHaveLength(2);
+    expect(prisma.commerceOrder.create).not.toHaveBeenCalled();
+    expect(prisma.commercePayment.create).not.toHaveBeenCalled();
+  });
+
+  it('cancels the scheduled downgrade and exposes only the current plan', async () => {
+    await service.scheduleDowngrade('org-1', 'admin', 'professional');
+    await service.cancelDowngrade('org-1', 'admin');
+    expect(events[1].action).toBe('subscription.downgrade.cancelled');
+    expect(current.planId).toBe('enterprise-id');
+  });
+
+  it('rejects scheduling when registered users already exceed the target seat cap', async () => {
+    prisma.organizationMembership.count.mockResolvedValue(21);
+    await expect(service.scheduleDowngrade('org-1', 'admin', 'professional')).rejects.toThrow('above the Professional limit of 20');
+    expect(events).toHaveLength(0);
+  });
+
+  it('returns registered-user usage without inventing plan or billing data when unassigned', async () => {
+    prisma.tenantSubscription.findUnique.mockResolvedValue(null);
+    prisma.organizationMembership.count.mockResolvedValue(7);
+    const result = await service.findCurrent('org-1');
+    expect(result.subscription).toBeNull();
+    expect(result.usage).toMatchObject({ billableUsers: 7, userLimit: null, availableSeats: null, flatMonthlyFeeMinor: null, monthlyTotalMinor: null });
+    expect(result.daysRemaining).toBeNull();
+  });
+});

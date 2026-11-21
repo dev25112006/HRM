@@ -99,9 +99,9 @@ function releaseWatchLock() {
 acquireWatchLock();
 process.once('exit', releaseWatchLock);
 
-// Generate only after acquiring the watcher lock. A second `pnpm dev` must
-// exit before replacing Prisma's native DLL while the first API process uses it.
-const prismaGenerate = spawnSync(process.execPath, [path.join(__dirname, 'prisma.cjs'), 'generate'], {
+// Reuse a verified client when the schema and installed Prisma versions are
+// unchanged. This avoids replacing the native DLL on every watcher restart.
+const prismaGenerate = spawnSync(process.execPath, [path.join(__dirname, 'prisma.cjs'), 'generate-if-needed'], {
   cwd: apiRoot,
   env: process.env,
   stdio: 'inherit',

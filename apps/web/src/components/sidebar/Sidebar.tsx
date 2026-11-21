@@ -25,7 +25,7 @@ export function Sidebar() {
   return (
     <nav className="fixed inset-y-0 left-0 z-50 w-24 transition-all duration-300 bg-navy-900 border-r border-navy-800">
       <div className="flex h-16 items-center px-3">
-        <div className="flex-1 text-white font-bold text-sm">MYR HRM</div>
+        <div className="flex-1 text-white font-bold text-sm">People Pilot</div>
       </div>
       <div className="flex-1 space-y-2 px-2">
         {navItems.map((item) => {

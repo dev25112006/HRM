@@ -43,14 +43,14 @@ const [isMenuOpen, setIsMenuOpen] = useState(false);
     <>
     {expiresAt && !expired && daysRemaining !== null && daysRemaining <= 10 && (
       <div role="status" className="border-b border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-100">
-        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2">
+        <div className="flex w-full flex-wrap items-center justify-between gap-2 px-4 sm:px-5 lg:px-6">
           <span>Your {planName ?? 'subscription'} expires in {daysRemaining} {daysRemaining === 1 ? 'day' : 'days'} ({expiresAt.toLocaleDateString()}). Renew to continue using included features.</span>
           <Button size="sm" onClick={() => router.push('/subscription')}>Renew or upgrade</Button>
         </div>
       </div>
     )}
     <div className="bg-white border-b border-slate-200 shadow-sm">
-      <div className="mx-auto max-w-7xl px-6 py-4 flex items-center justify-between">
+      <div className="flex w-full items-center justify-between px-4 py-4 sm:px-5 lg:px-6">
         <div className="flex items-center gap-6">
           {/* Subscription Status */}
           <div className="flex items-center gap-3">

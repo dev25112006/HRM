@@ -320,8 +320,8 @@ export class EmployeesService {
       // Serialize employee creation per organization so concurrent requests
       // cannot both pass a quota check at the same time.
       await tx.$queryRaw`SELECT "id" FROM "Organization" WHERE "id" = ${orgId} FOR UPDATE`;
-      const currentEmployeeCount = await tx.employeeProfile.count({ where: { organizationId: orgId, deletedAt: null } });
-      await this.planEntitlements.enforceEmployeeLimit(tx, orgId, currentEmployeeCount + 1);
+      const currentRegisteredUsers = await this.planEntitlements.countBillableUsers(tx, orgId);
+      await this.planEntitlements.enforceRegisteredUserLimit(tx, orgId, currentRegisteredUsers + 1);
       await this.validateRelations(tx, orgId, {
         branchId: dto.branchId,
         departmentId: dto.departmentId,
@@ -329,9 +329,9 @@ export class EmployeesService {
         managerId: dto.managerId,
       });
 
-      // Employee IDs are always assigned by the server while holding the
-      // organization row lock, so parallel creates cannot claim the same code.
-      const employeeId = await this.generateEmployeeId(orgId, tx);
+      // Preserve explicitly supplied employee IDs (for imports and admin entry).
+      // The organization row lock keeps the uniqueness check and insert atomic.
+      const employeeId = dto.employeeId?.trim() || await this.generateEmployeeId(orgId, tx);
 
       const existing = await tx.employeeProfile.findFirst({
         where: { organizationId: orgId, employeeId },
@@ -405,7 +405,7 @@ export class EmployeesService {
 
       await tx.auditLog.create({ data: { userId: user.sub, organizationId: orgId, action: 'employee.create', entityType: 'EmployeeProfile', entityId: profile.id, newValues: { employeeId, email, status: 'invitation_pending' } } });
 
-        return { ...profile, invitation: { id: invitation.id, status: 'PENDING', expiresAt: invitation.expiresAt, activationPath: `/activate?token=${rawActivationToken}`, delivery: 'MANUAL_LINK' } };
+        return { ...profile, invitation: { id: invitation.id, status: 'PENDING', expiresAt: invitation.expiresAt, activationPath: `/activate#token=${encodeURIComponent(rawActivationToken)}`, delivery: 'MANUAL_LINK' } };
       });
     } catch (error) {
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {

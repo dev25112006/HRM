@@ -40,6 +40,7 @@ describe('AuthService', () => {
     prisma = {
       user: { findUnique: jest.fn(), findFirst: jest.fn(), update: jest.fn() },
       organizationMembership: { findFirst: jest.fn() },
+      tenantSubscription: { findUnique: jest.fn().mockResolvedValue(null) },
       session: {
         create: jest.fn(),
         findFirst: jest.fn(),
@@ -62,13 +63,18 @@ describe('AuthService', () => {
     );
     prisma.organizationMembership.findFirst.mockResolvedValue(membership);
     prisma.session.create.mockResolvedValue({ id: 'sess-1' });
+    prisma.session.findFirst.mockResolvedValue({ id: 'sess-1' });
   });
 
   describe('validateCredentials', () => {
     it('rejects unknown user', async () => {
-      await expect(service.validateCredentials('nobody@example.com', 'x')).rejects.toThrow(
-        UnauthorizedException,
-      );
+      const verify = jest.spyOn(crypto, 'verifyPassword');
+      try {
+        await expect(service.validateCredentials('nobody@example.com', 'x')).rejects.toThrow(UnauthorizedException);
+        expect(verify).toHaveBeenCalledWith('x', expect.stringMatching(/^scrypt:/));
+      } finally {
+        jest.restoreAllMocks();
+      }
     });
 
     it('rejects wrong password', async () => {
@@ -244,6 +250,41 @@ describe('AuthService', () => {
       });
     });
 
+    it('revokes the session by access-token session id even if refresh rotation changed its token hash', async () => {
+      const accessToken = signJwt(
+        { sub: 'user-1', email: 'a@b.c', orgId: 'org-1', role: null, permissions: [], sid: 'sess-1' },
+        JWT_SECRET,
+        60,
+      );
+
+      await service.logout('old-refresh-token', accessToken);
+
+      expect(prisma.session.updateMany).toHaveBeenNthCalledWith(1, {
+        where: { id: 'sess-1', userId: 'user-1', revokedAt: null },
+        data: { revokedAt: expect.any(Date) },
+      });
+      expect(prisma.session.updateMany).toHaveBeenNthCalledWith(2, {
+        where: { refreshTokenHash: sha256('old-refresh-token'), revokedAt: null },
+        data: { revokedAt: expect.any(Date) },
+      });
+    });
+
+    it('uses an expired but signed access token only to revoke the session after concurrent refresh rotation', async () => {
+      const expiredAccessToken = signJwt(
+        { sub: 'user-1', email: 'a@b.c', orgId: 'org-1', role: null, permissions: [], sid: 'sess-1' },
+        JWT_SECRET,
+        -1,
+      );
+
+      await service.logout('rotated-away-refresh-token', expiredAccessToken);
+
+      expect(prisma.session.updateMany).toHaveBeenNthCalledWith(1, {
+        where: { id: 'sess-1', userId: 'user-1', revokedAt: null },
+        data: { revokedAt: expect.any(Date) },
+      });
+      expect(service.verifyAccessToken(expiredAccessToken)).toBeNull();
+    });
+
     it('is a no-op when no refresh token is present', async () => {
       await expect(service.logout(undefined)).resolves.toBeUndefined();
       expect(prisma.session.updateMany).not.toHaveBeenCalled();
@@ -338,6 +379,15 @@ describe('Auth Service - Registration', () => {
       expect(service.verifyAccessToken(token)).toBeNull();
     });
 
+    it('treats the exp timestamp as exclusive', () => {
+      const token = signJwt(
+        { sub: 'user-1', email: 'jane@example.com', orgId: 'org-1', role: 'admin', permissions: [] },
+        JWT_SECRET,
+        0,
+      );
+      expect(service.verifyAccessToken(token)).toBeNull();
+    });
+
     it('returns null for a tampered token', () => {
       const token =
         signJwt(
@@ -356,6 +406,7 @@ describe('Auth Service - Registration', () => {
       orgId: 'org-1',
       role: 'admin',
       permissions: [],
+      sid: 'sess-1',
       iat: 0,
       exp: 0,
     };
@@ -366,11 +417,18 @@ describe('Auth Service - Registration', () => {
       expect(result.organization.id).toBe(org.id);
       expect(result.role).toBe('admin');
       expect(result.permissions).toEqual(['employees.view']);
+      expect(result.planModules).toBeNull();
     });
 
     it('throws when the user is inactive', async () => {
       prisma.user.findUnique.mockResolvedValueOnce({ ...baseUser, isActive: false });
       await expect(service.me(payload)).rejects.toThrow(UnauthorizedException);
+    });
+
+    it('rejects an access token after its session has been revoked', async () => {
+      prisma.session.findFirst.mockResolvedValueOnce(null);
+      await expect(service.me(payload)).rejects.toThrow('Session revoked or expired');
+      expect(prisma.user.findUnique).not.toHaveBeenCalled();
     });
 
     it('throws when there is no active membership', async () => {

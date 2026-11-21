@@ -39,6 +39,23 @@ describe('VendorsService', () => {
     expect(prisma.vendor.findMany).not.toHaveBeenCalled();
   });
 
+  it('allows HR managers with persisted vendor permissions to use tenant-scoped vendor operations', async () => {
+    prisma.organizationMembership.findFirst.mockResolvedValue({ role: { key: 'hr_manager', permissions: [{ permission: { key: 'vendors.view' } }, { permission: { key: 'vendors.manage' } }] } });
+    prisma.vendor.findMany.mockResolvedValue([]);
+    prisma.vendor.count.mockResolvedValue(0);
+
+    await service.list({ ...actor, role: 'hr_manager' }, { page: 1, limit: 10 });
+
+    expect(prisma.vendor.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ organizationId: 'org-a' }) }));
+  });
+
+  it('does not allow HR managers to perform vendor writes without vendors.manage', async () => {
+    prisma.organizationMembership.findFirst.mockResolvedValue({ role: { key: 'hr_manager', permissions: [{ permission: { key: 'vendors.view' } }] } });
+
+    await expect(service.create({ ...actor, role: 'hr_manager' }, { vendorName: 'Acme', category: 'IT', contactPerson: 'Alex' })).rejects.toBeInstanceOf(ForbiddenException);
+    expect(prisma.vendor.create).not.toHaveBeenCalled();
+  });
+
   it('rejects a duplicate vendor name and category in the same organization', async () => {
     prisma.vendor.findFirst.mockResolvedValue({ id: 'existing-vendor' });
     await expect(service.create(actor, { vendorName: 'Acme', category: 'IT', contactPerson: 'Alex' })).rejects.toBeInstanceOf(ConflictException);

@@ -41,9 +41,9 @@ describe('SettingsService role boundaries', () => {
   it('persists and audits platform configuration only for a platform admin', async () => {
     prisma.user.findFirst.mockResolvedValue({ id: 'root-user' });
     prisma.platformSetting.findUnique.mockResolvedValue(null);
-    prisma.platformSetting.upsert.mockResolvedValue({ value: { companyName: 'MYR HRM' } });
+    prisma.platformSetting.upsert.mockResolvedValue({ value: { companyName: 'People Pilot' } });
     prisma.auditLog.create.mockResolvedValue({});
-    await expect(service.updatePlatformSettings('platform_admin', 'root-user', { companyName: 'MYR HRM' })).resolves.toEqual({ companyName: 'MYR HRM' });
+    await expect(service.updatePlatformSettings('platform_admin', 'root-user', { companyName: 'People Pilot' })).resolves.toEqual({ companyName: 'People Pilot' });
     expect(prisma.platformSetting.upsert).toHaveBeenCalled();
     expect(prisma.auditLog.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ action: 'settings.platform.update', userId: 'root-user' }) }));
   });
@@ -96,6 +96,20 @@ describe('SettingsService role boundaries', () => {
     prisma.session.updateMany.mockResolvedValue({ count: 1 });
     await expect(service.revokePersonalSession('user-1', 'session-1')).resolves.toEqual({ revoked: true });
     expect(prisma.session.updateMany).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 'session-1', userId: 'user-1', revokedAt: null } }));
+  });
+
+  it('revokes other active sessions while preserving the current session', async () => {
+    prisma.session.updateMany.mockResolvedValue({ count: 2 });
+    await expect(service.revokeOtherSessions('user-1', 'current-session')).resolves.toEqual({ revokedCount: 2 });
+    expect(prisma.session.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { userId: 'user-1', id: { not: 'current-session' }, revokedAt: null },
+      data: { revokedAt: expect.any(Date) },
+    }));
+  });
+
+  it('refuses to revoke other sessions without a verified current session id', async () => {
+    await expect(service.revokeOtherSessions('user-1')).rejects.toThrow('Sign in again to identify the current device securely');
+    expect(prisma.session.updateMany).not.toHaveBeenCalled();
   });
 
   it('persists personal profile fields and records a tenant-scoped audit event', async () => {

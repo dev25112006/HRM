@@ -27,8 +27,8 @@ async function seed() {
   ] as const;
 
   await prisma.$transaction(async (tx) => {
-    const product = await tx.product.upsert({ where: { slug: 'myr-hrm-demo-catalogue' }, create: { slug: 'myr-hrm-demo-catalogue', name: 'MYR HRM Demo Catalogue', description: 'Development-only fictional demo plans' }, update: {} });
-    if (product.name !== 'MYR HRM Demo Catalogue') throw new Error('Reserved demo catalogue slug belongs to a different product.');
+    const product = await tx.product.upsert({ where: { slug: 'myr-hrm-demo-catalogue' }, create: { slug: 'myr-hrm-demo-catalogue', name: 'People Pilot Demo Catalogue', description: 'Development-only fictional demo plans' }, update: {} });
+    if (product.name !== 'People Pilot Demo Catalogue') throw new Error('Reserved demo catalogue slug belongs to a different product.');
     const plans = [
       { key: 'demo-starter', name: 'Demo Starter', maxEmployees: 25, amountMinor: 49900 },
       { key: 'demo-growth', name: 'Demo Growth', maxEmployees: 100, amountMinor: 149900 },

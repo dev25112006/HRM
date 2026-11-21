@@ -39,6 +39,12 @@ export class CreateEmployeeDto {
   phone?: string;
 
   @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  @Matches(/\S/, { message: 'employeeId must not be empty or whitespace' })
+  employeeId?: string;
+
+  @IsOptional()
   @IsUUID()
   branchId?: string;
 

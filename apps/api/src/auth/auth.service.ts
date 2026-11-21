@@ -30,6 +30,9 @@ const DEMO_ROLE_EMAIL_ENV: Record<string, string> = {
   hr_manager: 'DEMO_HR_MANAGER_EMAIL',
   employee: 'DEMO_EMPLOYEE_EMAIL',
 };
+// Keep missing-account login failures on the same expensive password-hash
+// path as ordinary failures so email existence is harder to infer by timing.
+const DUMMY_PASSWORD_HASH = hashPassword(randomToken(32));
 
 @Injectable()
 export class AuthService {
@@ -58,9 +61,11 @@ export class AuthService {
     });
 
     const baseUrl = appUrl.replace(/\/$/, '');
-    const resetUrl = `${baseUrl}/reset-password?token=${encodeURIComponent(rawToken)}`;
+    // Keep the one-time bearer token in the URL fragment so it is not sent in
+    // the frontend HTTP request, proxy logs, or Referer headers.
+    const resetUrl = `${baseUrl}/reset-password#token=${encodeURIComponent(rawToken)}`;
     try {
-      const response = await fetch(endpoint, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${apiKey}` }, body: JSON.stringify({ to: user.email, subject: 'Reset your MYR HRM password', text: `Use this one-time link to set a new password. It expires in 60 minutes: ${resetUrl}` }), signal: AbortSignal.timeout(10000) });
+      const response = await fetch(endpoint, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${apiKey}` }, body: JSON.stringify({ to: user.email, subject: 'Reset your People Pilot password', text: `Use this one-time link to set a new password. It expires in 60 minutes: ${resetUrl}` }), signal: AbortSignal.timeout(10000) });
       if (!response.ok) throw new Error('EMAIL_PROVIDER_REJECTED');
     } catch {
       await this.prisma.$executeRaw(Prisma.sql`UPDATE "PasswordResetToken" SET "usedAt" = NOW() WHERE "id" = ${tokenId} AND "usedAt" IS NULL`);
@@ -105,11 +110,18 @@ export class AuthService {
         memberships: { where: { isActive: true } },
       },
     });
-    if (!user || !user.passwordHash || !user.isActive || user.deletedAt) throw new UnauthorizedException('Invalid credentials');
-    if (!verifyPassword(password, user.passwordHash)) throw new UnauthorizedException('Invalid credentials');
+    if (!user || !user.passwordHash || !user.isActive || user.deletedAt) {
+      verifyPassword(password, DUMMY_PASSWORD_HASH);
+      throw new UnauthorizedException('Invalid credentials');
+    }
+    const legacyHash = /^[a-f0-9]{64}$/i.test(user.passwordHash);
+    const usesScryptHash = /^scrypt:[a-f0-9]{32}:[a-f0-9]{128}$/i.test(user.passwordHash);
+    const passwordMatches = verifyPassword(password, user.passwordHash);
+    if (!usesScryptHash) verifyPassword(password, DUMMY_PASSWORD_HASH);
+    if (!passwordMatches) throw new UnauthorizedException('Invalid credentials');
     if (user.mustChangePassword && (!user.temporaryPasswordExpiresAt || user.temporaryPasswordExpiresAt <= new Date())) throw new UnauthorizedException('TEMPORARY_CREDENTIAL_EXPIRED');
     // Upgrade legacy unsalted SHA-256 password hashes after a successful login.
-    if (/^[a-f0-9]{64}$/i.test(user.passwordHash)) {
+    if (legacyHash) {
       await this.prisma.user.update({ where: { id: user.id }, data: { passwordHash: hashPassword(password) } });
     }
     return user;
@@ -371,16 +383,33 @@ export class AuthService {
     return { accessToken, refreshToken: newRefresh };
   }
 
-  async logout(refreshToken: string | undefined) {
-    if (!refreshToken) return;
-    const hash = sha256(refreshToken);
-    await this.prisma.session.updateMany({
-      where: { refreshTokenHash: hash, revokedAt: null },
-      data: { revokedAt: new Date() },
-    });
+  async logout(refreshToken: string | undefined, accessToken?: string) {
+    // Logout may arrive concurrently with refresh after the access JWT expires.
+    // Its signature still safely identifies the session to revoke; this token
+    // is never accepted for authentication when expired.
+    const payload = accessToken ? verifyJwt(accessToken, this.jwtSecret, { allowExpired: true }) : null;
+    if (payload?.sid) {
+      await this.prisma.session.updateMany({
+        where: { id: payload.sid, userId: payload.sub, revokedAt: null },
+        data: { revokedAt: new Date() },
+      });
+    }
+    if (refreshToken) {
+      await this.prisma.session.updateMany({
+        where: { refreshTokenHash: sha256(refreshToken), revokedAt: null },
+        data: { revokedAt: new Date() },
+      });
+    }
   }
 
   async me(payload: JwtPayload) {
+    if (!payload.sid) throw new UnauthorizedException('Invalid session token');
+    const session = await this.prisma.session.findFirst({
+      where: { id: payload.sid, userId: payload.sub, revokedAt: null, expiresAt: { gt: new Date() } },
+      select: { id: true },
+    });
+    if (!session) throw new UnauthorizedException('Session revoked or expired');
+
     const user = await this.prisma.user.findUnique({
       where: { id: payload.sub },
       include: {
@@ -419,6 +448,14 @@ export class AuthService {
       user.id,
       payload.orgId,
     );
+    const subscription = await this.prisma.tenantSubscription.findUnique({
+      where: { organizationId: membership.organizationId },
+      include: { plan: { select: { entitlements: true } } },
+    });
+    const entitlementSnapshot = subscription?.entitlements ?? subscription?.plan.entitlements;
+    const planModules = entitlementSnapshot && typeof entitlementSnapshot === 'object' && !Array.isArray(entitlementSnapshot)
+      ? (entitlementSnapshot as Record<string, unknown>).modules
+      : undefined;
 
     return {
       user: {
@@ -435,6 +472,7 @@ export class AuthService {
       },
       role: membership.role?.key ?? null,
       permissions,
+      planModules: Array.isArray(planModules) && planModules.every((module) => typeof module === 'string') ? planModules : null,
       mustChangePassword: user.mustChangePassword,
     };
   }

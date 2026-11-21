@@ -6,19 +6,19 @@ import { AppShell } from "@/components/layout/AppShell";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "MYR HRM | Human Resource Management",
+  title: "People Pilot | Human Resource Management",
   description:
     "A modern HRM SaaS platform for employee management, attendance, leave, payroll and workforce administration.",
   keywords: [
-    "MYR HRM",
+    "People Pilot",
     "HRM",
     "HR software",
     "employee management",
     "attendance management",
     "HR SaaS",
   ],
-  authors: [{ name: "MYR HRM" }],
-  creator: "MYR HRM",
+  authors: [{ name: "People Pilot" }],
+  creator: "People Pilot",
   robots: {
     index: true,
     follow: true,

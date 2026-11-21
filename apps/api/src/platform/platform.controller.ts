@@ -20,6 +20,8 @@ import { AuthenticatedRequest } from '../auth/auth.types';
 import { JwtPayload } from '../auth/crypto';
 
 import { UpdateOrganizationStatusDto } from './dto/update-organization-status.dto';
+import { PlatformOrganizationsQueryDto } from './dto/platform-organizations-query.dto';
+import { PlatformSubscriptionsQueryDto } from './dto/platform-subscriptions-query.dto';
 
 import {
   CreatePlatformAdminInvitationDto,
@@ -44,6 +46,7 @@ import {
   UpdateSubscriptionStatusDto,
 } from './dto/phase6c.dto';
 import { CreateProvisionedAdminDto, ResendProvisionedAdminCredentialsDto } from './dto/manual-provisioning.dto';
+import { planModuleOptions } from './plan-configuration';
 
 // =====================================================
 // PLATFORM ADMIN CONTROLLER
@@ -58,8 +61,20 @@ export class PlatformController {
 
   @Get('organizations')
   @PlatformPermissions('platform.tenants.view')
-  listOrganizations(@Req() req: AuthenticatedRequest) {
-    return this.service.listOrganizations(req.user as JwtPayload);
+  listOrganizations(
+    @Req() req: AuthenticatedRequest,
+    @Query() query: PlatformOrganizationsQueryDto,
+  ) {
+    return this.service.listOrganizations(req.user as JwtPayload, query);
+  }
+
+  @Get('subscriptions')
+  @PlatformPermissions('platform.tenants.view')
+  listSubscriptions(
+    @Req() req: AuthenticatedRequest,
+    @Query() query: PlatformSubscriptionsQueryDto,
+  ) {
+    return this.service.listSubscriptionsPage(req.user as JwtPayload, query);
   }
 
   @Get('organizations/:id')
@@ -220,8 +235,14 @@ export class PlatformController {
     return this.service.listPlans();
   }
 
+  @Get('plans/modules')
+  @PlatformPermissions('platform.tenants.view')
+  listPlanModules() {
+    return planModuleOptions();
+  }
+
   @Post('plans')
-  @PlatformPermissions('platform.tenants.manage')
+  @PlatformPermissions('platform.plans.manage')
   createPlan(
     @Req() req: AuthenticatedRequest,
     @Body() dto: CreateSubscriptionPlanDto,
@@ -230,7 +251,7 @@ export class PlatformController {
   }
 
   @Patch('plans/:id')
-  @PlatformPermissions('platform.tenants.manage')
+  @PlatformPermissions('platform.plans.manage')
   updatePlan(
     @Req() req: AuthenticatedRequest,
     @Param('id', ParseUUIDPipe) id: string,

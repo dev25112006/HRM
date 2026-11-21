@@ -17,6 +17,7 @@ const number = (v: unknown): number => typeof v === 'number' ? v : typeof v === 
 
 export default function ReportsDashboard() {
   const [role, setRole] = useState<Role | null>(null);
+  const [planModules, setPlanModules] = useState<string[] | null>(null);
   const [active, setActive] = useState('overview');
   const [payload, setPayload] = useState<ReportPayload | null>(null);
   const [sections, setSections] = useState<string[]>([]);
@@ -46,15 +47,19 @@ export default function ReportsDashboard() {
     setLoading(true); setError('');
     try {
       let activeRole = nextRole ?? role;
+      let activeModules = planModules;
       if (!activeRole) {
         const meRes = await apiFetch('/auth/me');
         if (!meRes.ok) throw new Error('Unable to load your account permissions.');
-        const me = await meRes.json() as { role?: Role };
+        const me = await meRes.json() as { role?: Role; planModules?: string[] | null };
         activeRole = me.role ?? null;
+        activeModules = Array.isArray(me.planModules) ? me.planModules : null;
+        setPlanModules(activeModules);
         if (!activeRole || !['platform_admin', 'org_admin', 'hr_manager', 'employee'].includes(activeRole)) throw new Error('Your account does not have access to Reports.');
         setRole(activeRole);
       }
-      const desired = section ?? (role ? active : activeRole === 'platform_admin' ? 'platform' : activeRole === 'employee' ? 'personal' : 'overview');
+      let desired = section ?? (role ? active : activeRole === 'platform_admin' ? 'platform' : activeRole === 'employee' ? 'personal' : 'overview');
+      if (desired === 'overview' && activeModules !== null && !activeModules.includes('advanced-analytics')) desired = 'attendance';
       const res = await apiFetch(`${PATHS[desired]}${query}`);
       if (!res.ok) {
         const body = await res.json().catch(() => null) as { message?: string } | null;
@@ -67,17 +72,18 @@ export default function ReportsDashboard() {
         const workforce = (data.sections as ReportPayload | undefined)?.workforce as Row | undefined;
         setFilterOptions({ departments: arrayRows(workforce?.byDepartment).filter((row) => row.departmentId), designations: arrayRows(workforce?.byDesignation).filter((row) => row.designationId) });
       }
+      else if (activeModules !== null && !activeModules.includes('advanced-analytics')) setSections(['attendance', 'leave', 'payroll', 'recruitment']);
       else if (desired === 'personal' || desired === 'platform') setSections([desired]);
       setActive(desired);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load report data.');
     } finally { setLoading(false); }
-  }, [query, role, active]);
+  }, [query, role, active, planModules]);
 
   useEffect(() => { void load(); }, [load]);
 
   const selectSection = (section: string) => {
-    setActive(section);
+    void load(role ?? undefined, section);
   };
 
   const exportReport = async () => {

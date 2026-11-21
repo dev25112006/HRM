@@ -33,6 +33,47 @@ describe('SubscriptionAccessGuard', () => {
     await expect(guard.canActivate(context('/payroll/periods', 'org-1'))).rejects.toThrow(ForbiddenException);
   });
 
+  it.each(['/reports/overview'])('blocks advanced reports for a Professional plan on %s', async (path) => {
+    const prisma = { tenantSubscription: { findUnique: jest.fn().mockResolvedValue({ status: 'ACTIVE', endsAt: null, trialEndsAt: null, entitlements: { modules: ['reports'] }, plan: { entitlements: null } }) } };
+    const guard = new SubscriptionAccessGuard(prisma as never);
+    await expect(guard.canActivate(context(path, 'org-1'))).rejects.toMatchObject({ response: expect.objectContaining({ feature: 'advanced-analytics' }) });
+  });
+
+  it.each([
+    ['/reports/documents', ['reports'], 'documents'],
+    ['/reports/vendors', ['reports'], 'vendors'],
+  ])('requires the corresponding enterprise module for %s', async (path, modules, feature) => {
+    const prisma = { tenantSubscription: { findUnique: jest.fn().mockResolvedValue({ status: 'ACTIVE', endsAt: null, trialEndsAt: null, entitlements: { modules }, plan: { entitlements: null } }) } };
+    const guard = new SubscriptionAccessGuard(prisma as never);
+    await expect(guard.canActivate(context(path, 'org-1'))).rejects.toMatchObject({ response: expect.objectContaining({ feature }) });
+  });
+
+  it.each([
+    ['/reports/overview', ['reports', 'advanced-analytics']],
+    ['/reports/documents', ['reports', 'documents']],
+    ['/reports/vendors', ['reports', 'vendors']],
+  ])('allows the correctly entitled Enterprise report endpoint %s', async (path, modules) => {
+    const prisma = { tenantSubscription: { findUnique: jest.fn().mockResolvedValue({ status: 'ACTIVE', endsAt: null, trialEndsAt: null, entitlements: { modules }, plan: { entitlements: null } }) } };
+    const guard = new SubscriptionAccessGuard(prisma as never);
+    await expect(guard.canActivate(context(path, 'org-enterprise'))).resolves.toBe(true);
+    expect(prisma.tenantSubscription.findUnique).toHaveBeenCalledWith(expect.objectContaining({ where: { organizationId: 'org-enterprise' } }));
+  });
+
+  it.each([
+    ['/employees', 'employees'],
+    ['/attendance', 'attendance'],
+    ['/leave/apply', 'leave'],
+    ['/recruitment', 'recruitment'],
+    ['/payroll/periods', 'payroll'],
+    ['/vendors', 'vendors'],
+    ['/reports', 'reports'],
+    ['/settings', 'settings'],
+  ])('allows %s when its existing module entitlement is present', async (path, moduleKey) => {
+    const prisma = { tenantSubscription: { findUnique: jest.fn().mockResolvedValue({ status: 'ACTIVE', endsAt: null, trialEndsAt: null, entitlements: { modules: [moduleKey] }, plan: { entitlements: null } }) } };
+    const guard = new SubscriptionAccessGuard(prisma as never);
+    await expect(guard.canActivate(context(path, 'org-1'))).resolves.toBe(true);
+  });
+
   it('preserves legacy access when no subscription exists', async () => {
     const prisma = { tenantSubscription: { findUnique: jest.fn().mockResolvedValue(null) } };
     const guard = new SubscriptionAccessGuard(prisma as never);

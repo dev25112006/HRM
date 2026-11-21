@@ -84,7 +84,7 @@ export default function LoginPage() {
 
   return (
     <main className="flex min-h-screen flex-col bg-[#f8f7fc] text-slate-900 lg:grid lg:grid-cols-[1.08fr_.92fr]">
-      <section className="relative order-2 isolate flex min-h-0 flex-col overflow-hidden bg-gradient-to-br from-[#17133f] via-[#302077] to-[#6845c7] px-6 py-7 text-white sm:px-10 lg:order-none lg:min-h-screen lg:px-12 xl:px-[7vw]" aria-label="MYR HRM platform overview">
+      <section className="relative order-2 isolate flex min-h-0 flex-col overflow-hidden bg-gradient-to-br from-[#17133f] via-[#302077] to-[#6845c7] px-6 py-7 text-white sm:px-10 lg:order-none lg:min-h-screen lg:px-12 xl:px-[7vw]" aria-label="People Pilot platform overview">
         <div className="pointer-events-none absolute inset-0 -z-10 overflow-hidden" aria-hidden="true">
           <div className="login-glow absolute -left-24 top-24 h-72 w-72 rounded-full bg-violet-400/30 blur-[90px]" />
           <div className="login-glow login-glow-delay absolute -right-16 top-1/3 h-80 w-80 rounded-full bg-fuchsia-400/20 blur-[100px]" />
@@ -105,7 +105,7 @@ export default function LoginPage() {
             <div className="overflow-hidden rounded-[15px] border border-white/70 bg-[#fafaff] text-slate-800 shadow-2xl">
               <div className="flex h-[335px] sm:h-[370px]">
                 <aside className="hidden w-[138px] shrink-0 flex-col bg-[#171936] p-3 text-white sm:flex">
-                  <div className="mb-6 flex items-center gap-2 px-1"><span className="flex h-7 w-7 items-center justify-center rounded-lg bg-gradient-to-br from-violet-400 to-blue-500 text-xs font-bold">M</span><span className="text-[11px] font-bold tracking-wide">MYR HRM</span></div>
+                  <div className="mb-6 flex items-center gap-2 px-1"><span className="flex h-7 w-7 items-center justify-center rounded-lg bg-gradient-to-br from-violet-400 to-blue-500 text-xs font-bold">M</span><span className="text-[11px] font-bold tracking-wide">People Pilot</span></div>
                   <div className="space-y-1 text-[9px] font-medium text-slate-300">
                     {['Dashboard', 'Employees', 'Attendance', 'Leaves', 'Payroll', 'Reports'].map((item, index) => <div key={item} className={`flex items-center gap-2 rounded-lg px-2 py-2 ${index === 0 ? 'bg-violet-600 text-white shadow-md shadow-violet-950/30' : ''}`}><span className="flex h-4 w-4 items-center justify-center rounded bg-white/10 text-[8px]">{['◫', '♙', '◷', '▣', '＄', '⌁'][index]}</span>{item}</div>)}
                   </div>
@@ -133,7 +133,7 @@ export default function LoginPage() {
         </div>
       </section>
 
-      <section className="relative order-1 flex min-h-screen items-center justify-center overflow-hidden px-5 py-12 sm:px-10 lg:order-none lg:px-12 xl:px-[7vw]" aria-label={view === 'login' ? 'Sign in to MYR HRM' : 'Request a password reset'}>
+      <section className="relative order-1 flex min-h-screen items-center justify-center overflow-hidden px-5 py-12 sm:px-10 lg:order-none lg:px-12 xl:px-[7vw]" aria-label={view === 'login' ? 'Sign in to People Pilot' : 'Request a password reset'}>
         <div className="pointer-events-none absolute -right-36 -top-36 h-[470px] w-[470px] rounded-full bg-violet-100/70 blur-3xl" aria-hidden="true" />
         <div key={view} className="login-enter relative w-full max-w-[430px]">
           <div className="mb-11 flex justify-center lg:hidden"><Brand /></div>
@@ -178,7 +178,7 @@ export default function LoginPage() {
 }
 
 function Brand({ light = false }: { light?: boolean }) {
-  return <div className="flex items-center gap-3"><div className="relative flex h-11 w-11 items-center justify-center rounded-[14px] bg-gradient-to-br from-[#b69aff] via-[#8d6cf0] to-[#5e77ed] shadow-lg shadow-violet-950/20"><span className="text-lg font-extrabold tracking-tight text-white">M</span><span className="absolute -right-1 -top-1 h-3 w-3 rounded-full border-2 border-[#403080] bg-cyan-300"/></div><div><p className={`text-[17px] font-bold tracking-[-.03em] ${light ? 'text-white' : 'text-[#1d1941]'}`}>MYR HRM</p><p className={`mt-0.5 text-[10px] font-medium tracking-wide ${light ? 'text-violet-100/65' : 'text-slate-400'}`}>Human Resource Management</p></div></div>;
+  return <div className="flex items-center gap-3"><div className="relative flex h-11 w-11 items-center justify-center rounded-[14px] bg-gradient-to-br from-[#b69aff] via-[#8d6cf0] to-[#5e77ed] shadow-lg shadow-violet-950/20"><span className="text-lg font-extrabold tracking-tight text-white">M</span><span className="absolute -right-1 -top-1 h-3 w-3 rounded-full border-2 border-[#403080] bg-cyan-300"/></div><div><p className={`text-[17px] font-bold tracking-[-.03em] ${light ? 'text-white' : 'text-[#1d1941]'}`}>People Pilot</p><p className={`mt-0.5 text-[10px] font-medium tracking-wide ${light ? 'text-violet-100/65' : 'text-slate-400'}`}>Human Resource Management</p></div></div>;
 }
 
 function Feature({ icon, title, subtitle }: { icon: string; title: string; subtitle: string }) { return <div className="group flex items-center gap-2.5 rounded-xl transition duration-200 hover:-translate-y-0.5"><span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-white/15 bg-white/[.1] text-sm text-violet-100 shadow-inner shadow-white/10 transition group-hover:border-white/30 group-hover:bg-white/[.16]">{icon}</span><span className="text-[10px] leading-[1.45] text-violet-100/70"><b className="block text-[11px] font-semibold text-white">{title}</b>{subtitle}</span></div>; }

@@ -13,6 +13,7 @@ export type AuthUser = {
   role: string | null;
   organization: OrganizationRef | null;
   permissions: string[];
+  planModules?: string[] | null;
   mustChangePassword: boolean;
 };
 
@@ -33,6 +34,7 @@ export interface MeResponse {
   organization: { id: string; name: string; slug: string } | null;
   role: string | null;
   permissions: string[];
+  planModules?: string[] | null;
   mustChangePassword?: boolean;
 }
 
@@ -68,6 +70,7 @@ function mapMe(body: unknown): AuthUser {
         }
       : null,
     permissions: Array.isArray(body.permissions) ? body.permissions.map(String) : [],
+    planModules: Array.isArray(body.planModules) ? body.planModules.map(String) : null,
     mustChangePassword: body.mustChangePassword === true,
   };
 }

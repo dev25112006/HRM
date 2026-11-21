@@ -6,7 +6,7 @@ import { GlobalSearch } from './GlobalSearch';
 import { Notifications } from './Notifications';
 import { ProfileMenu } from './ProfileMenu';
 import { AuthUser } from '@/lib/auth';
-import { IconMenu, IconSun, IconMoon, IconSearch, IconPanelLeft } from '@/components/ui/icons';
+import { IconMenu, IconSun, IconMoon, IconSearch } from '@/components/ui/icons';
 
 const MOCK_NOTIFICATIONS = [
   { id: 'n1', title: 'New leave request submitted', time: '10 minutes ago', unread: true, category: 'Leave' },
@@ -16,14 +16,10 @@ const MOCK_NOTIFICATIONS = [
 
 export function Topbar({
   onMenuClick,
-  sidebarCollapsed,
-  onToggleSidebar,
   user,
   onLogout,
 }: {
   onMenuClick: () => void;
-  sidebarCollapsed: boolean;
-  onToggleSidebar: () => void;
   user?: AuthUser | null;
   onLogout?: () => void;
 }) {
@@ -51,16 +47,6 @@ export function Topbar({
           onClick={onMenuClick}
         >
           <IconMenu className="h-5 w-5" />
-        </button>
-
-        <button
-          type="button"
-          className="hidden h-9 w-9 items-center justify-center rounded-lg text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-primary/40 md:flex"
-          aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-          aria-expanded={!sidebarCollapsed}
-          onClick={onToggleSidebar}
-        >
-          <IconPanelLeft className="h-5 w-5" />
         </button>
 
         <button

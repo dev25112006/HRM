@@ -13,9 +13,10 @@ export default function ResetPasswordPage() {
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
-    const value = new URLSearchParams(window.location.search).get('token') ?? '';
+    const fragment = window.location.hash.startsWith('#') ? window.location.hash.slice(1) : window.location.hash;
+    const value = new URLSearchParams(fragment).get('token') ?? new URLSearchParams(window.location.search).get('token') ?? '';
     setToken(value);
-    // Remove the bearer reset token from browser history as soon as it is read.
+    // Strip both the fragment and legacy query token as soon as it is read.
     window.history.replaceState({}, document.title, '/reset-password');
   }, []);
 
@@ -50,4 +51,4 @@ export default function ResetPasswordPage() {
   </main>;
 }
 
-function BrandMark() { return <div className="flex items-center gap-3"><span className="flex h-11 w-11 items-center justify-center rounded-[14px] bg-gradient-to-br from-[#a989f2] to-[#656fe6] text-lg font-extrabold text-white shadow-lg shadow-violet-200">M</span><span><b className="block text-[17px] tracking-tight text-[#1d1941]">MYR HRM</b><span className="text-[10px] font-medium text-slate-400">Human Resource Management</span></span></div>; }
+function BrandMark() { return <div className="flex items-center gap-3"><span className="flex h-11 w-11 items-center justify-center rounded-[14px] bg-gradient-to-br from-[#a989f2] to-[#656fe6] text-lg font-extrabold text-white shadow-lg shadow-violet-200">M</span><span><b className="block text-[17px] tracking-tight text-[#1d1941]">People Pilot</b><span className="text-[10px] font-medium text-slate-400">Human Resource Management</span></span></div>; }

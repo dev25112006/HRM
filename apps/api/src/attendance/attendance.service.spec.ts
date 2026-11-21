@@ -12,6 +12,9 @@ describe('AttendanceService', () => {
   let service: AttendanceService;
   let prisma: any;
   let evidence: { save: jest.Mock; read: jest.Mock; remove: jest.Mock };
+  let rawCheckIn: AttendanceService['checkIn'];
+  let rawCheckOut: AttendanceService['checkOut'];
+  const testImage: any = { buffer: Buffer.from('image'), size: 5, mimetype: 'image/jpeg', originalname: 'camera.jpg' };
 
   const user: any = { sub: 'user-1', email: 'employee@example.com', orgId: 'org-1', role: 'org_admin', permissions: [], iat: 0, exp: 0 };
   const employee: any = { id: 'emp-1', organizationId: 'org-1', userId: 'user-1', user: { timeZone: 'UTC', firstName: 'Jane', lastName: 'Doe', email: 'jane@example.com' } };
@@ -21,11 +24,12 @@ describe('AttendanceService', () => {
   beforeEach(async () => {
     prisma = {
       $transaction: jest.fn(async (arg: any) => (Array.isArray(arg) ? Promise.all(arg) : arg(prisma))),
-      attendanceRecord: { findUnique: jest.fn(), findFirst: jest.fn(), findMany: jest.fn(), count: jest.fn(), create: jest.fn(), update: jest.fn() },
+      attendanceRecord: { findUnique: jest.fn(), findFirst: jest.fn(), findMany: jest.fn(), groupBy: jest.fn(), count: jest.fn(), create: jest.fn(), update: jest.fn() },
       employeeProfile: { findFirst: jest.fn(), count: jest.fn().mockResolvedValue(2) },
       employeeShiftAssignment: { findFirst: jest.fn() },
       shift: { findFirst: jest.fn() },
       auditLog: { create: jest.fn() },
+      tenantSubscription: { findUnique: jest.fn().mockResolvedValue({ plan: { key: 'professional', entitlements: { attendanceLocationRequired: false } }, entitlements: { attendanceLocationRequired: false } }) },
     };
     prisma.employeeProfile.findFirst.mockImplementation(async ({ where }: any) => {
       if (where?.id === 'emp-1' || where?.userId === 'user-1') return employee;
@@ -35,6 +39,7 @@ describe('AttendanceService', () => {
     prisma.attendanceRecord.findUnique.mockResolvedValue(null);
     prisma.attendanceRecord.findFirst.mockResolvedValue(null);
     prisma.attendanceRecord.findMany.mockResolvedValue([]);
+    prisma.attendanceRecord.groupBy.mockResolvedValue([]);
     prisma.attendanceRecord.count.mockResolvedValue(0);
     prisma.attendanceRecord.create.mockResolvedValue({ id: 'att-1', status: 'PRESENT', lateMinutes: 0 });
     prisma.attendanceRecord.update.mockResolvedValue({ id: 'att-1', status: 'PRESENT' });
@@ -44,6 +49,10 @@ describe('AttendanceService', () => {
     evidence = { save: jest.fn().mockResolvedValue('proof.jpg'), read: jest.fn(), remove: jest.fn() };
     const module: TestingModule = await Test.createTestingModule({ providers: [AttendanceService, { provide: PrismaService, useValue: prisma }, { provide: AttendanceEvidenceStorage, useValue: evidence }] }).compile();
     service = module.get<AttendanceService>(AttendanceService);
+    rawCheckIn = service.checkIn.bind(service);
+    service.checkIn = ((...args: Parameters<AttendanceService['checkIn']>) => rawCheckIn(args[0], args[1], args[2] ?? testImage, args[3])) as AttendanceService['checkIn'];
+    rawCheckOut = service.checkOut.bind(service);
+    service.checkOut = ((...args: Parameters<AttendanceService['checkOut']>) => rawCheckOut(args[0], args[1], args[2] ?? testImage, args[3])) as AttendanceService['checkOut'];
   });
 
   it('rejects duplicate check-in', async () => {
@@ -52,10 +61,29 @@ describe('AttendanceService', () => {
     expect(prisma.attendanceRecord.create).not.toHaveBeenCalled();
   });
 
-  it('requires employee check-in image and location proof', async () => {
-    const employeeUser = { ...user, role: 'employee' };
-    await expect(service.checkIn(employeeUser, {} as any)).rejects.toThrow('Camera image and complete current location are required');
+  it('requires an attendance image even when Professional location is optional', async () => {
+    await expect(rawCheckIn(user, {} as any)).rejects.toThrow('Attendance photo is required');
     expect(prisma.attendanceRecord.create).not.toHaveBeenCalled();
+  });
+
+  it('allows Professional attendance with an image and no location', async () => {
+    await rawCheckIn(user, {} as any, testImage);
+    expect(prisma.attendanceRecord.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ checkInImageRef: 'proof.jpg', checkInLatitude: undefined }) }));
+  });
+
+  it('requires Enterprise location and validates the authenticated tenant subscription', async () => {
+    prisma.tenantSubscription.findUnique.mockResolvedValue({ plan: { key: 'enterprise', entitlements: {} }, entitlements: { attendanceLocationRequired: true } });
+    await expect(rawCheckIn(user, {} as any, testImage)).rejects.toThrow('This plan requires a current location');
+    expect(prisma.tenantSubscription.findUnique).toHaveBeenCalledWith({ where: { organizationId: 'org-1' }, include: { plan: true } });
+  });
+
+  it('accepts Enterprise attendance with image and valid location, and rejects image omission', async () => {
+    prisma.tenantSubscription.findUnique.mockResolvedValue({ plan: { key: 'enterprise', entitlements: {} }, entitlements: { attendanceLocationRequired: true } });
+    const dto = { latitude: 12.3, longitude: 77.5, accuracy: 9, locationCapturedAt: new Date().toISOString() } as any;
+    await rawCheckIn(user, dto, testImage);
+    expect(prisma.attendanceRecord.create).toHaveBeenCalled();
+    await expect(rawCheckIn(user, dto)).rejects.toThrow('Attendance photo is required');
+    await expect(rawCheckOut(user, dto)).rejects.toThrow('Attendance photo is required');
   });
 
   it('persists employee check-in image and location proof', async () => {
@@ -237,7 +265,7 @@ describe('AttendanceService', () => {
       }),
     );
     await service.summary(user);
-    expect(prisma.attendanceRecord.findMany).toHaveBeenCalledWith(
+    expect(prisma.attendanceRecord.groupBy).toHaveBeenCalledWith(
       expect.objectContaining({
         where: expect.objectContaining({ organizationId: 'org-1', employeeProfileId: 'emp-1' }),
       }),
@@ -246,8 +274,8 @@ describe('AttendanceService', () => {
   });
 
   it('counts personal check-in state rather than treating any record as checked in', async () => {
-    prisma.attendanceRecord.findMany.mockResolvedValueOnce([
-      { status: 'ON_LEAVE', checkInAt: null },
+    prisma.attendanceRecord.groupBy.mockResolvedValueOnce([
+      { status: 'ON_LEAVE', _count: { _all: 1 } },
     ]);
     const result = await service.summary(user);
     expect(result).toMatchObject({ totalEmployees: 1, totalRecords: 1, onLeave: 1, notCheckedIn: 1 });
@@ -269,7 +297,7 @@ describe('AttendanceService', () => {
   it('allows organization attendance summaries for HR users with attendance.view', async () => {
     const hrManager = { ...user, role: 'hr_manager', permissions: ['attendance.view'] };
     await service.summary(hrManager);
-    expect(prisma.attendanceRecord.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { organizationId: 'org-1', date: expect.any(Date) } }));
+    expect(prisma.attendanceRecord.groupBy).toHaveBeenCalledWith(expect.objectContaining({ where: { organizationId: 'org-1', date: expect.any(Date) } }));
     expect(prisma.employeeProfile.findFirst).not.toHaveBeenCalled();
     expect(prisma.employeeProfile.count).toHaveBeenCalledWith({ where: { organizationId: 'org-1', deletedAt: null } });
   });
@@ -373,20 +401,9 @@ describe('AttendanceService', () => {
     );
   });
 
-  it('allows employee check-out without photo or location evidence', async () => {
-    const employeeUser = { ...user, role: 'employee' };
-    prisma.attendanceRecord.findFirst.mockResolvedValue({
-      id: 'att-1',
-      checkInAt: new Date(Date.now() - 60_000),
-      shiftId: null,
-      date: new Date(),
-      status: 'PRESENT',
-    });
-    await service.checkOut(employeeUser, {} as any);
-    expect(evidence.save).not.toHaveBeenCalled();
-    expect(prisma.attendanceRecord.update).toHaveBeenCalledWith(expect.objectContaining({
-      data: expect.objectContaining({ checkOutAt: expect.any(Date), checkOutImageRef: undefined }),
-    }));
+  it('rejects check-out without a required photo', async () => {
+    await expect(rawCheckOut(user, {} as any)).rejects.toThrow('Attendance photo is required');
+    expect(prisma.attendanceRecord.update).not.toHaveBeenCalled();
   });
 
   it('rejects check-out timestamp earlier than check-in timestamp', async () => {

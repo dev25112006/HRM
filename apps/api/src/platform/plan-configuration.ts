@@ -1,29 +1,67 @@
 import { BadRequestException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { getConfiguredUserLimit, getPerUserMonthlyFeeMinor } from './subscription-billing';
 
-const SUPPORTED_ENTITLEMENT_KEYS = new Set(['maxEmployees', 'employeeLimit', 'maxStorageMb', 'modules']);
+const SUPPORTED_ENTITLEMENT_KEYS = new Set(['maxUsers', 'maxEmployees', 'employeeLimit', 'maxStorageMb', 'perUserMonthlyFeeMinor', 'modules', 'attendanceLocationRequired']);
+
+export const PLAN_MODULES = [
+  { key: 'dashboard', label: 'Dashboard', aliases: [], routes: ['/dashboard'] },
+  { key: 'employees', label: 'Employee management', aliases: ['employee-management'], routes: ['/employees'] },
+  { key: 'attendance', label: 'Attendance', aliases: [], routes: ['/attendance'] },
+  { key: 'leave', label: 'Leave management', aliases: ['leave-basic'], routes: ['/leave'] },
+  { key: 'recruitment', label: 'Recruitment', aliases: [], routes: ['/recruitment'] },
+  { key: 'payroll', label: 'Payroll', aliases: ['payroll-basic'], routes: ['/payroll'] },
+  { key: 'vendors', label: 'Vendor management', aliases: [], routes: ['/vendors'] },
+  { key: 'reports', label: 'Reports', aliases: [], routes: ['/reports'] },
+  { key: 'advanced-analytics', label: 'Advanced reports & analytics', aliases: [], routes: [] },
+  { key: 'ai-reporting', label: 'AI reporting chatbot', aliases: [], routes: ['/ai-assistant'] },
+  { key: 'documents', label: 'Documents management', aliases: [], routes: ['/documents'] },
+  { key: 'settings', label: 'Settings', aliases: [], routes: ['/settings'] },
+] as const;
+
+const PLAN_MODULE_KEYS: Set<string> = new Set(PLAN_MODULES.flatMap(({ key, aliases }) => [key, ...aliases]));
+
+export function planModuleOptions() {
+  return PLAN_MODULES.flatMap(({ key, label, aliases }) => [
+    { key, label },
+    ...aliases.map((alias) => ({ key: alias, label: `${label} (legacy key)` })),
+  ]);
+}
 
 export function validatePlanEntitlements(value: unknown): Prisma.InputJsonValue {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new BadRequestException('PLAN_ENTITLEMENTS_MUST_BE_AN_OBJECT');
   const entitlements = value as Record<string, unknown>;
+  if (entitlements.attendanceLocationRequired !== undefined && typeof entitlements.attendanceLocationRequired !== 'boolean') throw new BadRequestException('INVALID_PLAN_ENTITLEMENT:attendanceLocationRequired:expected_boolean');
   for (const key of Object.keys(entitlements)) {
     if (!SUPPORTED_ENTITLEMENT_KEYS.has(key)) throw new BadRequestException(`UNSUPPORTED_PLAN_ENTITLEMENT:${key}`);
   }
-  for (const key of ['maxEmployees', 'employeeLimit', 'maxStorageMb']) {
+  for (const key of ['maxUsers', 'maxEmployees', 'employeeLimit', 'maxStorageMb', 'perUserMonthlyFeeMinor']) {
     const limit = entitlements[key];
     if (limit !== undefined && limit !== null && (typeof limit !== 'number' || !Number.isSafeInteger(limit) || limit < 0)) {
-      throw new BadRequestException(`INVALID_PLAN_ENTITLEMENT:${key}`);
+      throw new BadRequestException(`INVALID_PLAN_ENTITLEMENT:${key}:expected_non_negative_safe_integer`);
     }
   }
-  if (entitlements.modules !== undefined && (!Array.isArray(entitlements.modules) || !entitlements.modules.every((item) => typeof item === 'string' && item.trim().length > 0))) {
-    throw new BadRequestException('INVALID_PLAN_ENTITLEMENT:modules');
+  if (entitlements.modules !== undefined) {
+    if (!Array.isArray(entitlements.modules) || !entitlements.modules.every((item) => typeof item === 'string' && item.trim().length > 0)) {
+      throw new BadRequestException('INVALID_PLAN_ENTITLEMENT:modules:expected_array_of_module_key_strings');
+    }
+    const modules = [...new Set(entitlements.modules.map((item) => (item as string).trim()))];
+    const unsupported = modules.find((module) => !PLAN_MODULE_KEYS.has(module as string));
+    if (unsupported) {
+      throw new BadRequestException(`INVALID_PLAN_ENTITLEMENT:modules:unsupported_key:${unsupported}`);
+    }
+    entitlements.modules = modules;
   }
   return entitlements as Prisma.InputJsonValue;
 }
 
 export function assertSellablePlan(entitlements: unknown, activePriceCount: number) {
   const normalized = validatePlanEntitlements(entitlements);
-  if (activePriceCount < 1) throw new BadRequestException('AN_ACTIVE_PRICE_IS_REQUIRED_BEFORE_ACTIVATING_A_PLAN');
-  const modules = (normalized as Record<string, unknown>).modules;
+  if (activePriceCount < 1) throw new BadRequestException('AN_ACTIVE_MONTHLY_PRICE_IS_REQUIRED_BEFORE_ACTIVATING_A_PLAN');
+  const configured = normalized as Record<string, unknown>;
+  const userLimit = getConfiguredUserLimit(configured);
+  if (userLimit === null || userLimit < 1) throw new BadRequestException('A_POSITIVE_MAXIMUM_REGISTERED_USER_LIMIT_IS_REQUIRED_BEFORE_ACTIVATING_A_PLAN');
+  if (getPerUserMonthlyFeeMinor(configured) < 0 || !Number.isSafeInteger(configured.perUserMonthlyFeeMinor)) throw new BadRequestException('A_PER_USER_MONTHLY_FEE_IS_REQUIRED_BEFORE_ACTIVATING_A_PLAN');
+  const modules = configured.modules;
   if (!Array.isArray(modules) || modules.length === 0) throw new BadRequestException('CONFIGURE_SUPPORTED_MODULE_ENTITLEMENTS_BEFORE_ACTIVATING_A_PLAN');
 }

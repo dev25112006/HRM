@@ -15,7 +15,7 @@ export default function FeaturesPage() {
     <div className="min-h-screen bg-white text-slate-900">
       <header className="border-b border-slate-200 bg-white">
         <div className="mx-auto flex max-w-7xl items-center justify-between px-6 py-4">
-          <div className="text-xl font-bold text-blue-600">MYR HRM</div>
+          <div className="text-xl font-bold text-blue-600">People Pilot</div>
           <nav className="hidden gap-6 text-sm font-medium text-slate-600 md:flex">
             <Link href="/" className="hover:text-blue-600">Home</Link>
             <Link href="/features" className="hover:text-blue-600 active">Features</Link>
@@ -37,7 +37,7 @@ export default function FeaturesPage() {
         <div className="text-center mb-12">
           <h2 className="text-3xl font-bold tracking-tight text-slate-900 mb-4">Features</h2>
           <p className="text-lg text-slate-600 max-w-2xl mx-auto">
-            MYR HRM provides a comprehensive suite of modules to manage every aspect of your workforce.
+            People Pilot provides a comprehensive suite of modules to manage every aspect of your workforce.
           </p>
         </div>
 
@@ -71,7 +71,7 @@ export default function FeaturesPage() {
 
       <footer className="border-t border-slate-200 bg-white py-8">
         <div className="mx-auto max-w-7xl px-6 text-sm text-slate-500">
-          <p>MYR HRM - Cloud-hosted human resource management.</p>
+          <p>People Pilot - Cloud-hosted human resource management.</p>
           <div className="mt-3 flex gap-4">
             <Link href="/features" className="hover:text-blue-600">Features</Link>
             <Link href="/pricing" className="hover:text-blue-600">Pricing</Link>
