@@ -1023,6 +1023,7 @@ model TenantSubscription {
 
   @@index([planId])
   @@index([status])
+  @@index([priceId])
 }
 
 model TenantSubscriptionEvent {
@@ -1615,5 +1616,6 @@ model ProvisioningRequest {
   updatedAt      DateTime          @updatedAt
 
   @@index([status, updatedAt])
+  @@index([primaryAdminUserId])
 }
 
