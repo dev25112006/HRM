@@ -9,7 +9,7 @@ import { QueryEmployeesDto } from './dto/query-employees.dto';
 import { JwtPayload } from '../auth/crypto';
 import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
-import { parseEmployeeCsv } from './csv-import';
+import { parseEmployeeFile } from './csv-import';
 import { UploadedFile } from '../common/uploaded-file';
 import { PlanEntitlementService } from '../services/plan-entitlement.service';
 import { randomToken, sha256 } from '../auth/crypto';
@@ -27,13 +27,19 @@ export class EmployeesService {
   }
 
   async importCsv(user: JwtPayload, file?: UploadedFile) {
-    if (!file?.buffer?.length || file.size > 5 * 1024 * 1024) throw new BadRequestException('Upload a CSV file no larger than 5 MB');
-    if (!file.originalname.toLowerCase().endsWith('.csv') || !['text/csv', 'application/vnd.ms-excel', 'application/csv', 'text/plain'].includes(file.mimetype)) throw new BadRequestException('Upload a .csv file');
-    const input = file.buffer.toString('utf8');
-    if (input.includes('\u0000')) throw new BadRequestException('CSV contains invalid binary data');
-    const rows = parseEmployeeCsv(input);
+    return this.processImport(user, file, true);
+  }
+
+  async previewImport(user: JwtPayload, file?: UploadedFile) {
+    return this.processImport(user, file, false);
+  }
+
+  private async processImport(user: JwtPayload, file: UploadedFile | undefined, execute: boolean) {
+    const rows = parseEmployeeFile(file);
+    const orgId = this.getOrgId(user);
     const seenEmails = new Set<string>();
-    const results: { row: number; email?: string; status: 'created' | 'duplicate' | 'failed'; reason?: string; employeeId?: string; activationPath?: string }[] = [];
+    const seenEmployeeIds = new Set<string>();
+    const results: { row: number; email?: string; status: 'valid' | 'created' | 'duplicate' | 'failed'; reason?: string; employeeId?: string; activationPath?: string }[] = [];
     for (let index = 0; index < rows.length; index += 1) {
       const raw = rows[index]!;
       const row = Object.fromEntries(Object.entries(raw).map(([key, value]) => [key, value.trim()])) as Record<string, string>;
@@ -58,6 +64,11 @@ export class EmployeesService {
         continue;
       }
       if (emailKey) seenEmails.add(emailKey);
+      if (row.employeeId && seenEmployeeIds.has(row.employeeId)) {
+        results.push({ row: index + 2, email: row.workEmail, status: 'duplicate', reason: 'Duplicate employee ID in this file' });
+        continue;
+      }
+      if (row.employeeId) seenEmployeeIds.add(row.employeeId);
       const required = new Set(['firstName', 'lastName', 'workEmail', 'hireDate', 'employmentType']);
       const dtoInput = Object.fromEntries(Object.entries(row).filter(([key, value]) => required.has(key) || value !== ''));
       const dto = plainToInstance(CreateEmployeeDto, dtoInput);
@@ -67,13 +78,24 @@ export class EmployeesService {
         results.push({ row: index + 2, email: row.workEmail, status: 'failed', reason: messages.join('; ') || 'Invalid row' });
         continue;
       }
-      const orgId = this.getOrgId(user);
       const existingUser = await this.prisma.user.findFirst({ where: { email: { equals: dto.workEmail, mode: 'insensitive' } }, select: { id: true } });
       if (existingUser) {
         results.push({ row: index + 2, email: row.workEmail, status: 'duplicate', reason: 'Work email is already in use' });
         continue;
       }
+      if (row.employeeId) {
+        const existingEmployee = await this.prisma.employeeProfile.findFirst({ where: { organizationId: orgId, employeeId: row.employeeId }, select: { id: true } });
+        if (existingEmployee) {
+          results.push({ row: index + 2, email: row.workEmail, status: 'duplicate', reason: 'Employee ID already exists in this organization' });
+          continue;
+        }
+      }
       try {
+        await this.validateRelations(this.prisma, orgId, { branchId: dto.branchId, departmentId: dto.departmentId, designationId: dto.designationId, managerId: dto.managerId });
+        if (!execute) {
+          results.push({ row: index + 2, email: row.workEmail, status: 'valid' });
+          continue;
+        }
         const created = await this.create(user, dto);
         results.push({ row: index + 2, email: row.workEmail, status: 'created', employeeId: created.employeeId, activationPath: created.invitation.activationPath });
       } catch (error) {
@@ -86,8 +108,8 @@ export class EmployeesService {
     const created = results.filter((row) => row.status === 'created').length;
     const duplicate = results.filter((row) => row.status === 'duplicate').length;
     const failed = results.filter((row) => row.status === 'failed').length;
-    await this.prisma.auditLog.create({ data: { userId: user.sub, organizationId: this.getOrgId(user), action: 'employee.csv_import', entityType: 'EmployeeImport', entityId: 'batch', newValues: { rows: rows.length, created, duplicate, failed } } });
-    return { total: rows.length, created, duplicate, failed, invitations: 'manual_links_included', results };
+    if (execute) await this.prisma.auditLog.create({ data: { userId: user.sub, organizationId: orgId, action: 'employee.csv_import', entityType: 'EmployeeImport', entityId: 'batch', newValues: { rows: rows.length, created, duplicate, failed } } });
+    return { total: rows.length, valid: results.filter((row) => row.status === 'valid').length, created, duplicate, failed, preview: !execute, invitations: execute ? 'manual_links_included' : undefined, results };
   }
 
   private isCalendarDate(value: string): boolean {

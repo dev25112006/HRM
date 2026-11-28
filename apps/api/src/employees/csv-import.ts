@@ -1,4 +1,6 @@
 import { BadRequestException } from '@nestjs/common';
+import { parseXlsx } from '../common/tabular-files';
+import { UploadedFile } from '../common/uploaded-file';
 
 export function parseEmployeeCsv(input: string): Record<string, string>[] {
   const rows: string[][] = [];
@@ -36,3 +38,19 @@ export function parseEmployeeCsv(input: string): Record<string, string>[] {
 
 export const EMPLOYEE_CSV_HEADERS = ['firstName', 'lastName', 'middleName', 'workEmail', 'personalEmail', 'phone', 'employeeId', 'departmentId', 'designationId', 'branchId', 'hireDate', 'employmentType', 'employmentStatus', 'dateOfBirth', 'gender', 'nationality', 'managerId'];
 const FIELDS = new Set(EMPLOYEE_CSV_HEADERS);
+
+export function parseEmployeeFile(file?: UploadedFile): Record<string, string>[] {
+  if (!file?.buffer?.length || file.size > 5 * 1024 * 1024) throw new BadRequestException('Upload a CSV or XLSX file no larger than 5 MB');
+  const name = file.originalname.toLowerCase();
+  if (name.endsWith('.csv') && ['text/csv', 'application/vnd.ms-excel', 'application/csv', 'text/plain'].includes(file.mimetype)) {
+    const input = file.buffer.toString('utf8');
+    if (input.includes('\u0000')) throw new BadRequestException('CSV contains invalid binary data');
+    return parseEmployeeCsv(input);
+  }
+  if (name.endsWith('.xlsx') && ['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'application/octet-stream'].includes(file.mimetype)) {
+    const table = parseXlsx(file.buffer);
+    const serialize = (value: string) => `"${value.replace(/"/g, '""')}"`;
+    return parseEmployeeCsv([table.headers, ...table.rows].map((row) => row.map(serialize).join(',')).join('\n'));
+  }
+  throw new BadRequestException('Upload a valid .csv or .xlsx employee file');
+}

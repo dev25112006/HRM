@@ -7,5 +7,6 @@ import { PlanEntitlementsModule } from '../services/plan-entitlements.module';
   imports: [PlanEntitlementsModule],
   controllers: [EmployeesController],
   providers: [EmployeesService],
+  exports: [EmployeesService],
 })
 export class EmployeesModule {}

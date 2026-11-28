@@ -1,13 +1,15 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Download, RefreshCw, Calendar, BarChart } from 'lucide-react';
+import { Download, RefreshCw, Calendar, BarChart, Upload, X } from 'lucide-react';
 import { apiFetch } from '@/lib/http';
 import { PageHeader } from '@/components/ui/PageHeader';
 
 type Row = Record<string, unknown>;
 type ReportPayload = Record<string, unknown>;
 type Role = 'platform_admin' | 'org_admin' | 'hr_manager' | 'employee';
+type ImportRow = { row: number; email?: string; status: 'valid' | 'created' | 'duplicate' | 'failed'; reason?: string };
+type ImportSummary = { total: number; valid: number; created: number; duplicate: number; failed: number; preview: boolean; results: ImportRow[] };
 const LABELS: Record<string, string> = { overview: 'Overview', personal: 'My Reports', workforce: 'Workforce', attendance: 'Attendance', leave: 'Leave', payroll: 'Payroll', recruitment: 'Recruitment', documents: 'Documents', vendors: 'Vendors', platform: 'Platform' };
 const STATUS_FILTERS: Record<string, string[]> = { workforce: ['ACTIVE', 'LEAVE_WITHOUT_PAY', 'TERMINATED', 'RESIGNED', 'RETIRED'], attendance: ['PRESENT', 'LATE', 'ABSENT', 'ON_LEAVE', 'HALF_DAY', 'EARLY_LEAVE'], leave: ['PENDING', 'APPROVED', 'REJECTED', 'CANCELLED'], payroll: ['DRAFT', 'CALCULATED', 'REVIEWED', 'APPROVED', 'FINALIZED'], documents: ['SUBMITTED', 'UNDER_REVIEW', 'APPROVED', 'REJECTED', 'RESUBMISSION_REQUIRED'], vendors: ['ACTIVE', 'PENDING', 'ON_HOLD', 'INACTIVE'] };
 const PATHS: Record<string, string> = { overview: '/reports/overview', personal: '/reports/personal', workforce: '/reports/workforce', attendance: '/reports/attendance', leave: '/reports/leave', payroll: '/reports/payroll', recruitment: '/reports/recruitment', documents: '/reports/documents', vendors: '/reports/vendors', platform: '/reports/platform' };
@@ -32,6 +34,13 @@ export default function ReportsDashboard() {
   const [filterOptions, setFilterOptions] = useState<{ departments: Row[]; designations: Row[] }>({ departments: [], designations: [] });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [permissions, setPermissions] = useState<string[]>([]);
+  const [exportFormat, setExportFormat] = useState<'csv' | 'xlsx' | 'pdf'>('csv');
+  const [importOpen, setImportOpen] = useState(false);
+  const [importFile, setImportFile] = useState<File | null>(null);
+  const [importSummary, setImportSummary] = useState<ImportSummary | null>(null);
+  const [importBusy, setImportBusy] = useState(false);
+  const [importError, setImportError] = useState('');
 
   const query = useMemo(() => {
     const params = new URLSearchParams({ from, to });
@@ -51,10 +60,11 @@ export default function ReportsDashboard() {
       if (!activeRole) {
         const meRes = await apiFetch('/auth/me');
         if (!meRes.ok) throw new Error('Unable to load your account permissions.');
-        const me = await meRes.json() as { role?: Role; planModules?: string[] | null };
+        const me = await meRes.json() as { role?: Role; planModules?: string[] | null; permissions?: string[] };
         activeRole = me.role ?? null;
         activeModules = Array.isArray(me.planModules) ? me.planModules : null;
         setPlanModules(activeModules);
+        setPermissions(Array.isArray(me.permissions) ? me.permissions : []);
         if (!activeRole || !['platform_admin', 'org_admin', 'hr_manager', 'employee'].includes(activeRole)) throw new Error('Your account does not have access to Reports.');
         setRole(activeRole);
       }
@@ -89,10 +99,44 @@ export default function ReportsDashboard() {
   const exportReport = async () => {
     const section = role === 'employee' ? 'personal' : role === 'platform_admin' ? 'platform' : active;
     try {
-      const res = await apiFetch(`/reports/export?section=${encodeURIComponent(section)}&${query.slice(1)}`);
-      if (!res.ok) throw new Error('Export is not available for this report or permission.');
-      const blob = await res.blob(); const url = URL.createObjectURL(blob); const link = document.createElement('a'); link.href = url; link.download = `${section}-report-${to.slice(0, 7)}.csv`; link.click(); URL.revokeObjectURL(url);
+      const res = await apiFetch(`/reports/export?section=${encodeURIComponent(section)}&format=${exportFormat}&${query.slice(1)}`);
+      if (!res.ok) {
+        const body = await res.json().catch(() => null) as { message?: string | string[]; error?: string } | null;
+        const message = body?.message ?? body?.error;
+        throw new Error(Array.isArray(message) ? message.join(', ') : message ?? `Report export failed (${res.status}).`);
+      }
+      const blob = await res.blob(); const url = URL.createObjectURL(blob); const link = document.createElement('a'); link.href = url; link.download = `${section}-report-${to.slice(0, 7)}.${exportFormat}`; link.click(); URL.revokeObjectURL(url);
     } catch (err) { setError(err instanceof Error ? err.message : 'Export failed.'); }
+  };
+
+  const downloadTemplate = async (format: 'csv' | 'xlsx') => {
+    setImportBusy(true); setImportError('');
+    try {
+      const response = await apiFetch(`/reports/import/employees/template?format=${format}`);
+      if (!response.ok) throw new Error(await response.text().catch(() => '') || `Template download failed (${response.status}).`);
+      const url = URL.createObjectURL(await response.blob()); const anchor = document.createElement('a'); anchor.href = url; anchor.download = `employee-import-template.${format}`; anchor.click(); URL.revokeObjectURL(url);
+    } catch (cause) { setImportError(cause instanceof Error ? cause.message : 'Template download failed.'); }
+    finally { setImportBusy(false); }
+  };
+
+  const sendImportFile = async (endpoint: 'preview' | 'execute') => {
+    if (!importFile) { setImportError('Choose a CSV or XLSX file first.'); return; }
+    const form = new FormData(); form.append('file', importFile);
+    setImportBusy(true); setImportError('');
+    try {
+      const response = await apiFetch(`/reports/import/employees/${endpoint}`, { method: 'POST', body: form });
+      const body = await response.json().catch(() => null) as ImportSummary | { message?: string | string[] } | null;
+      if (!response.ok) { const message = body && 'message' in body ? body.message : undefined; throw new Error(Array.isArray(message) ? message.join(', ') : message ?? `Import request failed (${response.status}).`); }
+      setImportSummary(body as ImportSummary);
+    } catch (cause) { setImportError(cause instanceof Error ? cause.message : 'Import request failed.'); }
+    finally { setImportBusy(false); }
+  };
+
+  const downloadImportErrors = () => {
+    const failed = importSummary?.results.filter((row) => row.status === 'failed' || row.status === 'duplicate') ?? [];
+    const escape = (value: unknown) => { const valueText = String(value ?? ''); const safe = /^\s*[=+\-@]/.test(valueText) ? `'${valueText}` : valueText; return `"${safe.replace(/"/g, '""')}"`; };
+    const csv = [['Row', 'Work email', 'Status', 'Reason'], ...failed.map((row) => [String(row.row), row.email ?? '', row.status, row.reason ?? ''])].map((row) => row.map(escape).join(',')).join('\r\n');
+    const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' })); const anchor = document.createElement('a'); anchor.href = url; anchor.download = 'employee-import-errors.csv'; anchor.click(); URL.revokeObjectURL(url);
   };
 
   const title = role === 'employee' ? 'Your personal attendance, leave, documents and permitted payroll summaries.' : role === 'platform_admin' ? 'Platform-wide organization and subscription analytics.' : 'Organization analytics filtered by your role permissions.';
@@ -164,10 +208,33 @@ export default function ReportsDashboard() {
         {role !== 'platform_admin' && role !== 'employee' && STATUS_FILTERS[active]?.length ? <label className="grid gap-1 text-xs font-medium text-slate-600"><span>Status</span><select value={reportStatus} onChange={(e) => setReportStatus(e.target.value)} className="rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900"><option value="">All statuses</option>{STATUS_FILTERS[active].map((status) => <option key={status} value={status}>{status.replaceAll('_', ' ')}</option>)}</select></label> : null}
         <button onClick={() => void load(role ?? undefined, active)} className="inline-flex items-center gap-2 rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50" disabled={loading}><RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />Refresh</button>
       </div>
-      <button onClick={() => void exportReport()} className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700"><Download className="h-4 w-4" />Export CSV</button>
+      <div className="flex items-center gap-2">
+        {role !== 'employee' && permissions.includes('employees.create') && <button type="button" onClick={() => { setImportOpen(true); setImportError(''); setImportSummary(null); }} className="inline-flex items-center gap-2 rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium text-slate-700"><Upload className="h-4 w-4" />Import employees</button>}
+        <select aria-label="Export format" value={exportFormat} onChange={(event) => setExportFormat(event.target.value as 'csv' | 'xlsx' | 'pdf')} className="rounded-lg border border-slate-300 bg-white px-2 py-2 text-sm text-slate-700">
+          <option value="csv">CSV</option><option value="xlsx">Excel</option><option value="pdf">PDF</option>
+        </select>
+        <button onClick={() => void exportReport()} className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700"><Download className="h-4 w-4" />Export</button>
+      </div>
     </div>
 
     {sections.length > 1 && <div className="flex gap-2 overflow-x-auto border-b border-slate-200 pb-1">{sections.map((section) => <button key={section} onClick={() => selectSection(section)} className={`whitespace-nowrap rounded-t-lg px-4 py-2 text-sm font-medium ${active === section ? 'border-b-2 border-indigo-600 text-indigo-700' : 'text-slate-600 hover:bg-slate-50'}`}>{LABELS[section] ?? section}</button>)}</div>}
+    {importOpen && <div role="dialog" aria-modal="true" aria-labelledby="employee-import-title" className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-slate-950/40 p-4">
+      <section className="max-h-[90vh] w-full max-w-3xl space-y-4 overflow-y-auto rounded-xl bg-white p-5 shadow-xl">
+        <header className="flex items-center justify-between"><h2 id="employee-import-title" className="text-lg font-semibold text-slate-900">Import employees</h2><button type="button" aria-label="Close import dialog" onClick={() => { if (!importBusy) setImportOpen(false); }} disabled={importBusy} className="rounded p-2 text-slate-500 hover:bg-slate-100"><X className="h-5 w-5" /></button></header>
+        <p className="text-sm text-slate-600">Download a template, fill in employee details, preview validation, then confirm. Imports are limited to 1,000 rows and 5 MB. Required columns: firstName, lastName, workEmail, hireDate (YYYY-MM-DD), and employmentType (FULL_TIME, PART_TIME, CONTRACT, INTERN, or SEASONAL).</p>
+        <div className="flex flex-wrap gap-2"><button type="button" disabled={importBusy} onClick={() => void downloadTemplate('csv')} className="rounded border px-3 py-2 text-sm">CSV template</button><button type="button" disabled={importBusy} onClick={() => void downloadTemplate('xlsx')} className="rounded border px-3 py-2 text-sm">Excel template</button></div>
+        <input type="file" accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" disabled={importBusy} onChange={(event) => { setImportFile(event.target.files?.[0] ?? null); setImportSummary(null); setImportError(''); }} className="block w-full rounded border p-2 text-sm" />
+        {importFile && <p className="text-sm text-slate-600">Selected: {importFile.name}</p>}
+        {importBusy && <div role="status" className="h-2 animate-pulse rounded bg-indigo-200"><div className="h-2 w-2/3 rounded bg-indigo-600" /></div>}
+        {importError && <p role="alert" className="rounded bg-rose-50 p-3 text-sm text-rose-700">{importError}</p>}
+        {importSummary && <div className="space-y-3">
+          <p role="status" className="text-sm font-medium text-slate-800">{importSummary.preview ? `Preview: ${importSummary.valid} valid, ${importSummary.duplicate} duplicate, ${importSummary.failed} invalid.` : `Import finished: ${importSummary.created} created, ${importSummary.duplicate} skipped as duplicates, ${importSummary.failed} failed.`}</p>
+          <div className="max-h-64 overflow-auto rounded border"><table className="min-w-full text-left text-sm"><thead className="sticky top-0 bg-slate-100"><tr><th className="p-2">Row</th><th className="p-2">Work email</th><th className="p-2">Result</th><th className="p-2">Details</th></tr></thead><tbody>{importSummary.results.map((row) => <tr key={row.row} className="border-t"><td className="p-2">{row.row}</td><td className="p-2">{row.email ?? '?'}</td><td className="p-2">{row.status}</td><td className="p-2">{row.reason ?? ''}</td></tr>)}</tbody></table></div>
+          {(importSummary.failed > 0 || importSummary.duplicate > 0) && <button type="button" onClick={downloadImportErrors} className="rounded border px-3 py-2 text-sm">Download failed/duplicate rows</button>}
+        </div>}
+        <footer className="flex flex-wrap justify-end gap-2 border-t pt-3"><button type="button" disabled={importBusy} onClick={() => { setImportOpen(false); setImportFile(null); setImportSummary(null); }} className="rounded border px-3 py-2 text-sm">Close</button><button type="button" disabled={importBusy || !importFile} onClick={() => void sendImportFile('preview')} className="rounded border px-3 py-2 text-sm">Preview</button>{importSummary?.preview && importSummary.valid > 0 && <button type="button" disabled={importBusy} onClick={() => void sendImportFile('execute')} className="rounded bg-indigo-600 px-3 py-2 text-sm font-medium text-white">Confirm import</button>}</footer>
+      </section>
+    </div>}
     {error && <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800">{error}<button onClick={() => void load(role ?? undefined, active)} className="font-semibold underline">Retry</button></div>}
     {loading && <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">{[1,2,3,4].map((i) => <div key={i} className="h-28 animate-pulse rounded-xl bg-slate-200" />)}</div>}
     {!loading && payload && <>

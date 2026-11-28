@@ -140,6 +140,15 @@ describe('EmployeesService', () => {
     expect(prisma.auditLog.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ action: 'employee.csv_import', organizationId: 'org-1' }) }));
   });
 
+  it('previews employee rows without writing records or audit events', async () => {
+    const csv = 'firstName,lastName,workEmail,hireDate,employmentType\nAsha,Shah,asha@example.com,2026-01-01,FULL_TIME\n';
+    const result = await service.previewImport(user, { buffer: Buffer.from(csv), size: Buffer.byteLength(csv), mimetype: 'text/csv', originalname: 'staff.csv' });
+    expect(result).toMatchObject({ total: 1, valid: 1, created: 0, duplicate: 0, failed: 0, preview: true });
+    expect(prisma.employeeProfile.create).not.toHaveBeenCalled();
+    expect(prisma.user.create).not.toHaveBeenCalled();
+    expect(prisma.auditLog.create).not.toHaveBeenCalled();
+  });
+
   it('classifies existing work email as a duplicate for safe retry', async () => {
     prisma.user.findFirst.mockResolvedValueOnce({ id: 'existing-user' });
     const csv = 'firstName,lastName,workEmail,hireDate,employmentType\nAsha,Shah,asha@example.com,2026-01-01,FULL_TIME\n';

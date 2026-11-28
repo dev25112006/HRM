@@ -2,11 +2,13 @@ import { ForbiddenException } from '@nestjs/common';
 import { ReportsService } from './reports.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { JwtPayload } from '../auth/crypto';
+import { parseCsv, parseXlsx } from '../common/tabular-files';
 
 const actor: JwtPayload = { sub: 'user-own', email: 'employee@example.test', orgId: 'org-own', role: 'employee', permissions: [], iat: 1, exp: 9999999999 };
 
 describe('ReportsService access boundaries', () => {
   const prisma = {
+    organization: { findFirst: jest.fn().mockResolvedValue({ name: 'Example Org' }) },
     organizationMembership: { findFirst: jest.fn() },
     employeeProfile: { findFirst: jest.fn(), findMany: jest.fn().mockResolvedValue([]), count: jest.fn(), groupBy: jest.fn() },
     employmentRecord: { count: jest.fn() },
@@ -70,5 +72,32 @@ describe('ReportsService access boundaries', () => {
     await service.personal(actor, { employeeId: 'profile-other' } as never);
     expect(prisma.employeeProfile.findFirst).toHaveBeenCalledWith({ where: { organizationId: 'org-own', userId: 'user-own', deletedAt: null }, select: { id: true, departmentId: true, designationId: true, employmentType: true } });
     expect(prisma.attendanceRecord.groupBy).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ organizationId: 'org-own', employeeProfileId: 'profile-own' }) }));
+  });
+
+  it.each(['csv', 'xlsx', 'pdf'] as const)('exports filtered workforce data as %s', async (format) => {
+    prisma.organizationMembership.findFirst.mockResolvedValue({ role: { key: 'org_admin', permissions: [] } });
+    prisma.employeeProfile.count.mockResolvedValue(2);
+    prisma.employeeProfile.groupBy.mockResolvedValue([]);
+    prisma.employeeProfile.findMany.mockResolvedValue([{ employeeId: 'EMP-1', hireDate: new Date('2026-01-04T00:00:00.000Z'), user: { firstName: 'Asha', lastName: 'Rao' }, department: { name: 'People' }, designation: { name: 'HR' } }]);
+    prisma.department.findMany.mockResolvedValue([]);
+    prisma.designation.findMany.mockResolvedValue([]);
+    prisma.employmentRecord.count.mockResolvedValue(0);
+    const result = await service.exportReport({ ...actor, role: 'org_admin' }, 'workforce', { from: '2026-01-01', to: '2026-01-31', departmentId: 'department-1' } as never, format);
+    expect(result.filename).toMatch(new RegExp(`\\.${format}$`));
+    expect(Buffer.isBuffer(result.body)).toBe(true);
+    if (format === 'csv') {
+      const table = parseCsv(result.body.toString('utf8'));
+      expect(table.headers).toContain('Selected filters');
+      expect(table.rows.some((row) => row.includes('Example Org'))).toBe(true);
+      expect(table.rows.some((row) => row.includes('Asha'))).toBe(true);
+    } else if (format === 'xlsx') {
+      const table = parseXlsx(result.body);
+      expect(table.headers).toContain('Selected filters');
+      expect(table.rows.some((row) => row.includes('Example Org'))).toBe(true);
+      expect(table.rows.some((row) => row.includes('Asha'))).toBe(true);
+    } else {
+      expect(result.body.subarray(0, 8).toString('latin1')).toContain('%PDF-1.4');
+      expect(result.body.toString('latin1')).toContain('Example Org');
+    }
   });
 });

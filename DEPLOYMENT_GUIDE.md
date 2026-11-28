@@ -107,9 +107,15 @@ vercel --prod
 
 Vercel will automatically use the `NEXT_PUBLIC_*` environment variables from the dashboard.
 
+For this pnpm monorepo:
+- Set the Vercel project Root Directory to `apps/web`.
+- Install command: `pnpm install --frozen-lockfile`.
+- Build command: `pnpm --filter @hrm/shared build && pnpm --filter @hrm/web build`.
+- Set `NEXT_PUBLIC_API_BASE_URL` to the real HTTPS API origin before building; the production build rejects HTTP origins. Placeholder hosts are for local verification only.
+
 ### 5. Backend (Render)
 
-The NestJS app is configured for Render:
+The NestJS app targets Render:
 
 ```bash
 # Install dependencies
@@ -122,6 +128,12 @@ pnpm build
 node dist/main
 ```
 
+For this pnpm monorepo:
+- Set the Render service root to the repository root.
+- Build command: `pnpm install --frozen-lockfile && pnpm --filter @hrm/shared build && pnpm --filter @hrm/api build`.
+- Start command: `pnpm --filter @hrm/api start:prod`.
+- Health-check path: `/health/readiness`.
+- Mount a private durable disk at `/var/lib/hrm/private` and set both `DOCUMENT_STORAGE_DIR` and `ATTENDANCE_STORAGE_DIR` to subdirectories on that mount.
 Render will use the environment variables from the dashboard.
 
 ### 6. CORS Configuration

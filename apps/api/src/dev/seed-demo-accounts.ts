@@ -10,7 +10,7 @@ import {
 import { hashPassword, verifyPassword } from '../auth/crypto';
 
 config({ path: resolve(__dirname, '..', '..', '.env.demo-accounts.local') });
-config({ path: resolve(__dirname, '..', '..', '..', '.env') });
+config({ path: resolve(__dirname, '..', '..', '..', '..', '.env') });
 
 const DEMO_ORGANIZATION = {
   name: 'HRM Demo Organization',

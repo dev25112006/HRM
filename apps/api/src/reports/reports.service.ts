@@ -3,6 +3,7 @@ import { AttendanceStatus, Prisma } from '@prisma/client';
 import { JwtPayload } from '../auth/crypto';
 import { PrismaService } from '../prisma/prisma.service';
 import { ReportQueryDto } from './reports.dto';
+import { renderCsv, renderPdf, renderXlsx, Table } from '../common/tabular-files';
 
 type Actor = JwtPayload;
 type Context = { organizationId: string; roleKey: string; permissions: string[] };
@@ -311,17 +312,37 @@ export class ReportsService {
     return { scope: 'platform', totals: { organizations, registeredUsers: users, employees }, organizationsByStatus: orgStatuses.map((r) => ({ status: r.status, count: r._count._all })), employeeDistribution: distribution.map((r) => ({ organizationId: r.organizationId, organization: orgNames.find((o) => o.id === r.organizationId)?.name ?? 'Organization', count: r._count._all })), organizationsForFilter, organizationGrowth: [...monthCounts].map(([month, count]) => ({ month, count })), subscriptionsByPlan: subscriptionPlans.map((r) => ({ planId: r.planId, plan: plans.find((p) => p.id === r.planId)?.name ?? 'Unknown plan', status: r.status, count: r._count._all })), attendanceByStatus: platformAttendance.map((r) => ({ status: r.status, count: r._count._all })), leaveByStatus: platformLeave.map((r) => ({ status: r.status, count: r._count._all })), recruitmentByStage: platformRecruitment.map((r) => ({ stage: r.stage, count: r._count._all })), payrollPeriodsByStatus: platformPayroll.map((r) => ({ status: r.status, count: r._count._all })), sensitivity: 'Aggregate organization data only; no employee personal, document, or salary records.' };
   }
 
-  async exportCsv(actor: Actor, section: string, query: ReportQueryDto) {
+  async exportReport(actor: Actor, section: string, query: ReportQueryDto, format: 'csv' | 'xlsx' | 'pdf' = 'csv') {
+    const allowed = ['overview', 'personal', 'workforce', 'attendance', 'leave', 'payroll', 'recruitment', 'documents', 'vendors', 'platform'];
+    if (!allowed.includes(section)) throw new BadRequestException('Unsupported report section');
     const data = section === 'platform' ? await this.platform(actor, query) : section === 'personal' ? await this.personal(actor, query) : section === 'overview' ? await this.overview(actor, query) : await this.section(actor, section, query);
-    const rows: Array<[string, string]> = [];
+    const generatedAt = new Date();
+    let organizationName = 'All organizations';
+    if (actor.orgId) {
+      const organization = await this.prisma.organization.findFirst({ where: { id: actor.orgId, deletedAt: null }, select: { name: true } });
+      organizationName = organization?.name ?? 'Organization';
+    } else if (section === 'platform' && query.organizationId) {
+      const organization = await this.prisma.organization.findFirst({ where: { id: query.organizationId, deletedAt: null }, select: { name: true } });
+      organizationName = organization?.name ?? 'Selected organization';
+    }
+    const rows: string[][] = [];
     const flatten = (value: unknown, prefix = '') => {
-      if (value && typeof value === 'object' && !Array.isArray(value) && !(value instanceof Date)) {
+      if (Array.isArray(value)) {
+        if (!value.length) rows.push([prefix, '(no records)']);
+        else value.forEach((item, index) => flatten(item, `${prefix}[${index + 1}]`));
+      } else if (value && typeof value === 'object' && !(value instanceof Date)) {
         for (const [key, child] of Object.entries(value as Record<string, unknown>)) flatten(child, prefix ? `${prefix}.${key}` : key);
-      } else rows.push([prefix, Array.isArray(value) ? JSON.stringify(value) : value instanceof Date ? value.toISOString() : String(value ?? '')]);
+      } else rows.push([prefix, value instanceof Date ? value.toISOString() : String(value ?? '')]);
     };
     flatten(data);
-    const cell = (value: string) => { const safe = /^[\s]*[=+\-@]/.test(value) ? `'${value}` : value; return `"${safe.replace(/"/g, '""')}"`; };
-    const csv = [['Metric', 'Value'], ...rows].map((row) => row.map(cell).join(',')).join('\r\n');
-    return { filename: `${section}-report-${new Date().toISOString().slice(0, 7)}.csv`, csv };
+    const filters = [query.from && `From: ${query.from}`, query.to && `To: ${query.to}`, query.departmentId && `Department: ${query.departmentId}`, query.designationId && `Designation: ${query.designationId}`, query.employmentType && `Employment type: ${query.employmentType}`, query.status && `Status: ${query.status}`, section === 'platform' && query.organizationId && `Organization ID: ${query.organizationId}`, section === 'platform' && query.planId && `Plan ID: ${query.planId}`].filter(Boolean).join('; ') || 'None';
+    const table: Table = {
+      headers: ['Report', 'Organization', 'Generated at', 'Selected filters', 'Metric / record', 'Value'],
+      rows: rows.length ? rows.map(([metric, value]) => [section, organizationName, generatedAt.toISOString(), filters, metric ?? '', value ?? '']) : [[section, organizationName, generatedAt.toISOString(), filters, 'Result', '(no records)']],
+    };
+    const base = `${section}-report-${generatedAt.toISOString().slice(0, 10)}`;
+    if (format === 'xlsx') return { filename: `${base}.xlsx`, contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', body: renderXlsx(table, 'HRM Report') };
+    if (format === 'pdf') return { filename: `${base}.pdf`, contentType: 'application/pdf', body: renderPdf(table, `${section.toUpperCase()} REPORT - ${organizationName} - ${generatedAt.toISOString()}`) };
+    return { filename: `${base}.csv`, contentType: 'text/csv; charset=utf-8', body: renderCsv(table) };
   }
 }
