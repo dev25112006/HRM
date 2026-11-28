@@ -1,0 +1,93 @@
+import { IsDateString, IsIn, IsOptional, IsString, IsUUID, Length, Matches, MaxLength } from 'class-validator';
+
+const BASE_AMOUNT = /^(?:0|[1-9]\d{0,11})(?:\.\d{1,2})?$/;
+const COMPONENT_AMOUNT = /^(?:0|[1-9]\d{0,9})(?:\.\d{1,4})?$/;
+
+export class CreateSalaryStructureDto {
+  @IsString()
+  @MaxLength(120)
+  name!: string;
+
+  @IsString()
+  @Matches(/^[A-Z]{3}$/)
+  currency!: string;
+
+  @IsString()
+  @Matches(BASE_AMOUNT)
+  monthlyBaseSalary!: string;
+}
+
+export class CreateSalaryComponentDto {
+  @IsString()
+  @Length(1, 40)
+  @Matches(/^[A-Za-z0-9_-]+$/)
+  code!: string;
+
+  @IsString()
+  @MaxLength(120)
+  name!: string;
+
+  @IsIn(['EARNING', 'DEDUCTION'])
+  type!: 'EARNING' | 'DEDUCTION';
+
+  @IsIn(['FIXED', 'PERCENT_OF_BASE'])
+  calculation!: 'FIXED' | 'PERCENT_OF_BASE';
+
+  @IsString()
+  @Matches(COMPONENT_AMOUNT)
+  defaultAmount!: string;
+}
+
+export class AddSalaryStructureComponentDto {
+  @IsUUID()
+  salaryComponentId!: string;
+
+  @IsString()
+  @Matches(COMPONENT_AMOUNT)
+  amount!: string;
+}
+
+export class AssignSalaryStructureDto {
+  @IsUUID()
+  employeeProfileId!: string;
+
+  @IsUUID()
+  salaryStructureId!: string;
+
+  @IsDateString()
+  effectiveFrom!: string;
+
+  @IsOptional()
+  @IsDateString()
+  effectiveTo?: string;
+}
+
+export class EndSalaryAssignmentDto {
+  @IsDateString()
+  effectiveTo!: string;
+}
+
+export class CreatePayrollPeriodDto {
+  @IsDateString()
+  startDate!: string;
+
+  @IsDateString()
+  endDate!: string;
+}
+
+export class PayrollPeriodQueryDto {
+  @IsOptional()
+  @IsIn(['DRAFT', 'CALCULATED', 'REVIEWED', 'APPROVED', 'FINALIZED'])
+  status?: string;
+}
+
+export class PayrollRecordQueryDto {
+  @IsUUID()
+  periodId!: string;
+}
+
+export class SalaryAssignmentQueryDto {
+  @IsOptional()
+  @IsUUID()
+  employeeProfileId?: string;
+}

@@ -18,6 +18,17 @@ import {
 
 const SIMULATED_DELAY_MS = 400;
 
+export type EmployeeSortKey =
+  | 'employeeId'
+  | 'firstName'
+  | 'lastName'
+  | 'email'
+  | 'department'
+  | 'designation'
+  | 'employmentType'
+  | 'employmentStatus'
+  | 'joiningDate';
+
 function delay(ms: number = SIMULATED_DELAY_MS): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -53,7 +64,7 @@ export interface EmployeeQuery {
   designation?: string;
   employmentType?: string;
   employmentStatus?: string;
-  sortBy?: string;
+  sortBy?: EmployeeSortKey;
   sortDir?: 'asc' | 'desc';
   page?: number;
   pageSize?: number;
@@ -95,8 +106,12 @@ export interface CreateEmployeeInput {
   notes: string | null;
 }
 
-export interface UpdateEmployeeInput extends Partial<CreateEmployeeInput> {
+export interface UpdateEmployeeInput
+  extends Omit<Partial<CreateEmployeeInput>, 'gender' | 'employmentType' | 'employmentStatus'> {
   id: string;
+  gender?: Employee['gender'];
+  employmentType?: Employee['employmentType'];
+  employmentStatus?: Employee['employmentStatus'];
 }
 
 export function queryEmployees(query: EmployeeQuery = {}): Promise<EmployeePageResult> {
@@ -137,11 +152,12 @@ export function queryEmployees(query: EmployeeQuery = {}): Promise<EmployeePageR
     });
 
     result = [...result].sort((a, b) => {
-      const av = (a as Record<string, unknown>)[sortBy];
-      const bv = (b as Record<string, unknown>)[sortBy];
-      let comparison = 0;
-      if (av < bv) comparison = -1;
-      else if (av > bv) comparison = 1;
+      const av = a[sortBy] ?? '';
+      const bv = b[sortBy] ?? '';
+      const comparison = String(av).localeCompare(String(bv), undefined, {
+        numeric: true,
+        sensitivity: 'base',
+      });
       return sortDir === 'desc' ? -comparison : comparison;
     });
 
@@ -188,10 +204,11 @@ export function createEmployee(input: CreateEmployeeInput): Promise<Employee> {
 export function updateEmployee(input: UpdateEmployeeInput): Promise<Employee> {
   return delay().then(() => {
     const index = employees.findIndex((e) => e.id === input.id);
-    if (index === -1) throw new Error('Employee not found');
+    const employee = employees[index];
+    if (!employee) throw new Error('Employee not found');
     const now = new Date().toISOString();
     const updated: Employee = {
-      ...employees[index],
+      ...employee,
       ...input,
       updatedAt: now,
     };
@@ -206,10 +223,11 @@ export function updateEmployeeStatus(
 ): Promise<Employee> {
   return delay().then(() => {
     const index = employees.findIndex((e) => e.id === id);
-    if (index === -1) throw new Error('Employee not found');
+    const employee = employees[index];
+    if (!employee) throw new Error('Employee not found');
     const now = new Date().toISOString();
     const updated: Employee = {
-      ...employees[index],
+      ...employee,
       employmentStatus: status,
       updatedAt: now,
     };
@@ -241,4 +259,3 @@ export function getLocations(): Promise<LocationOption[]> {
 export function resetStore(): void {
   employees = deepClone(MOCK_EMPLOYEES);
 }
-

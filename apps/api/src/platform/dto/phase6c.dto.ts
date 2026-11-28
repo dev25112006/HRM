@@ -1,23 +1,4 @@
-import { IsString, IsOptional, IsEmail, IsUUID, MinLength, MaxLength, IsInt, Min, Max } from 'class-validator';
-
-export class ProvisionOrganizationDto {
-  @IsString()
-  @MinLength(2)
-  @MaxLength(120)
-  name!: string;
-
-  @IsOptional()
-  @IsString()
-  @MaxLength(80)
-  slug?: string;
-
-  @IsEmail()
-  adminEmail!: string;
-
-  @IsOptional()
-  @IsString()
-  planKey?: string;
-}
+import { IsString, IsOptional, IsEmail, IsUUID, MinLength, MaxLength, IsInt, Min, Max, IsIn, IsDateString, IsBoolean, IsObject } from 'class-validator';
 
 export class CreateInvitationDto {
   @IsUUID()
@@ -103,6 +84,21 @@ export class CreateSubscriptionPlanDto {
   description?: string;
 
   @IsOptional()
+  @IsUUID()
+  productId?: string;
+
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(10000)
+  tierRank?: number;
+
+  @IsOptional()
+  @IsObject()
+  entitlements?: Record<string, unknown>;
+
+  @IsOptional()
+  @IsBoolean()
   isActive?: boolean;
 }
 
@@ -119,6 +115,17 @@ export class UpdateSubscriptionPlanDto {
   description?: string;
 
   @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(10000)
+  tierRank?: number;
+
+  @IsOptional()
+  @IsObject()
+  entitlements?: Record<string, unknown>;
+
+  @IsOptional()
+  @IsBoolean()
   isActive?: boolean;
 }
 
@@ -127,6 +134,15 @@ export class AssignSubscriptionDto {
   planKey!: string;
 
   @IsOptional()
+  @IsUUID()
+  priceId?: string;
+
+  @IsOptional()
+  @IsIn(['TRIAL', 'ACTIVE'])
+  status?: 'TRIAL' | 'ACTIVE';
+
+  @IsOptional()
+  @IsDateString()
   trialEndsAt?: string;
 }
 

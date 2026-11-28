@@ -4,8 +4,9 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
+  Logger,
 } from '@nestjs/common';
-import { LeaveStatus, LeaveHalfDayPeriod, LeaveTransactionType, Prisma, LeaveApprovalStatus, AttendanceStatus, AttendanceSource, LeaveApplication } from '@prisma/client';
+import { LeaveStatus, LeaveHalfDayPeriod, LeaveTransactionType, Prisma, LeaveApprovalStatus, AttendanceStatus, AttendanceSource, LeaveApplication, LeaveType } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { JwtPayload } from '../auth/crypto';
 import { CreateLeaveTypeDto } from './dto/create-leave-type.dto';
@@ -23,28 +24,79 @@ export interface LeavePaginatedResult<T> {
 
 @Injectable()
 export class LeaveService {
+  private readonly logger = new Logger(LeaveService.name);
+
   constructor(private readonly prisma: PrismaService) {}
+
+  private async withDevelopmentDiagnostics<T>(operation: string, action: () => Promise<T>): Promise<T> {
+    try {
+      return await action();
+    } catch (error) {
+      if (process.env.NODE_ENV === 'development') {
+        const details = error instanceof Error ? error : null;
+        const errorRecord =
+          typeof error === 'object' && error !== null
+            ? (error as Record<string, unknown>)
+            : {};
+        const sanitize = (value: string) =>
+          value
+            .replace(/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi, '[redacted-email]')
+            .replace(/\b[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\b/gi, '[redacted-id]')
+            .replace(/\b(?:postgres(?:ql)?|mysql):\/\/\S+/gi, '[redacted-database-url]')
+            .replace(/\bBearer\s+\S+/gi, 'Bearer [redacted]')
+            .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g, '[redacted-token]');
+        const rawMeta = errorRecord.meta;
+        const safeMeta =
+          typeof rawMeta === 'object' && rawMeta !== null
+            ? Object.fromEntries(
+                ['modelName', 'field_name', 'column_name', 'constraint', 'database_name', 'schema']
+                  .filter((key) => key in rawMeta)
+                  .map((key) => {
+                    const value = (rawMeta as Record<string, unknown>)[key];
+                    return [key, typeof value === 'string' ? sanitize(value) : value];
+                  }),
+              )
+            : undefined;
+        const code = typeof errorRecord.code === 'string' ? errorRecord.code : undefined;
+
+        this.logger.error(
+          JSON.stringify({
+            event: 'leave-query-diagnostic',
+            operation,
+            exception: {
+              name: details?.name ?? 'UnknownError',
+              message: details ? sanitize(details.message) : 'Non-Error exception',
+              ...(code ? { code } : {}),
+              ...(safeMeta && Object.keys(safeMeta).length > 0 ? { meta: safeMeta } : {}),
+              ...(details?.stack ? { stack: sanitize(details.stack).slice(0, 8000) } : {}),
+            },
+          }),
+        );
+      }
+      throw error;
+    }
+  }
 
   private getOrgId(user: JwtPayload): string {
     if (!user.orgId) throw new BadRequestException('No organization context');
     return user.orgId;
   }
 
-  private async resolveEmployee(user: JwtPayload, employeeId?: string) {
+  private async resolveEmployee(user: JwtPayload, employeeId?: string, delegatedPermission?: string) {
     const orgId = this.getOrgId(user);
-    if (employeeId) {
-      const employee = await this.prisma.employeeProfile.findFirst({
-        where: { id: employeeId, organizationId: orgId, deletedAt: null },
-        include: { user: { select: { id: true, firstName: true, lastName: true, email: true } } },
-      });
-      if (!employee) throw new NotFoundException('Employee not found');
-      return { orgId, employee };
-    }
     const employee = await this.prisma.employeeProfile.findFirst({
-      where: { userId: user.sub, organizationId: orgId, deletedAt: null },
+      where: employeeId
+        ? { id: employeeId, organizationId: orgId, deletedAt: null }
+        : { userId: user.sub, organizationId: orgId, deletedAt: null },
       include: { user: { select: { id: true, firstName: true, lastName: true, email: true } } },
     });
-    if (!employee) throw new NotFoundException('Employee profile not found');
+    if (!employee) throw new NotFoundException(employeeId ? 'Employee not found' : 'Employee profile not found');
+    if (
+      employee.userId !== user.sub &&
+      (!delegatedPermission || !user.permissions?.includes(delegatedPermission))
+    ) {
+      throw new ForbiddenException('You cannot access leave data for this employee');
+    }
     return { orgId, employee };
   }
 
@@ -105,7 +157,8 @@ export class LeaveService {
     const pageSize = query.pageSize ?? 50;
     const skip = (page - 1) * pageSize;
 
-    const showInactive = query.includeInactive === true || query.activeOnly === false;
+    const canManageTypes = user.permissions?.includes('leave.manage.types') ?? false;
+    const showInactive = canManageTypes && (query.includeInactive === true || query.activeOnly === false);
     const where: Prisma.LeaveTypeWhereInput = { organizationId: orgId, deletedAt: null };
     if (!showInactive) {
       where.isActive = true;
@@ -129,6 +182,7 @@ export class LeaveService {
           advanceNoticeDays: true,
           requiresDocument: true,
           isActive: true,
+          _count: { select: { applications: true, balances: true } },
           createdAt: true,
           updatedAt: true,
         },
@@ -136,32 +190,39 @@ export class LeaveService {
       this.prisma.leaveType.count({ where }),
     ]);
 
-    return { data: items, meta: { page, pageSize, total, totalPages: Math.max(1, Math.ceil(total / pageSize)) } };
+    return { data: items.map(({ _count, ...item }) => ({ ...item, usage: _count })), meta: { page, pageSize, total, totalPages: Math.max(1, Math.ceil(total / pageSize)) } };
   }
 
   async createLeaveType(user: JwtPayload, dto: CreateLeaveTypeDto) {
     const orgId = this.getOrgId(user);
+    const code = dto.code.trim().toUpperCase();
 
     const duplicate = await this.prisma.leaveType.findFirst({
-      where: { organizationId: orgId, code: dto.code, deletedAt: null },
+      where: { organizationId: orgId, code },
     });
     if (duplicate) throw new BadRequestException('Leave type code already exists');
 
-    const created = await this.prisma.leaveType.create({
+    let created: LeaveType;
+    try {
+      created = await this.prisma.leaveType.create({
       data: {
         organizationId: orgId,
-        code: dto.code,
-        name: dto.name,
+        code,
+        name: dto.name.trim(),
         description: dto.description ?? null,
-        paid: dto.paid ?? true,
-        annualEntitlementDays: dto.annualEntitlementDays ?? 0,
+        paid: dto.paid,
+        annualEntitlementDays: dto.annualEntitlementDays,
         carryForwardDays: dto.carryForwardDays ?? 0,
         maxConsecutiveDays: dto.maxConsecutiveDays ?? null,
         advanceNoticeDays: dto.advanceNoticeDays ?? 0,
         requiresDocument: dto.requiresDocument ?? false,
         isActive: dto.isActive ?? true,
       },
-    });
+      });
+    } catch (error) {
+      if ((error as { code?: string })?.code === 'P2002') throw new ConflictException('Leave type code already exists');
+      throw error;
+    }
 
     await this.audit(user, 'leave.type.create', 'LeaveType', created.id, { id: created.id, code: created.code, name: created.name });
     return created;
@@ -175,9 +236,10 @@ export class LeaveService {
     });
     if (!existing) throw new NotFoundException('Leave type not found');
 
-    if (dto.code && dto.code !== existing.code) {
+    const code = dto.code?.trim().toUpperCase();
+    if (code && code !== existing.code) {
       const duplicate = await this.prisma.leaveType.findFirst({
-        where: { organizationId: orgId, code: dto.code, deletedAt: null, id: { not: id } },
+        where: { organizationId: orgId, code, id: { not: id } },
       });
       if (duplicate) throw new BadRequestException('Leave type code already exists');
     }
@@ -185,8 +247,8 @@ export class LeaveService {
     const updated = await this.prisma.leaveType.update({
       where: { id },
       data: {
-        code: dto.code ?? existing.code,
-        name: dto.name ?? existing.name,
+        code: code ?? existing.code,
+        name: dto.name !== undefined ? dto.name.trim() : existing.name,
         description: dto.description !== undefined ? dto.description : existing.description,
         paid: dto.paid !== undefined ? dto.paid : existing.paid,
         annualEntitlementDays: dto.annualEntitlementDays !== undefined ? dto.annualEntitlementDays : existing.annualEntitlementDays,
@@ -236,18 +298,24 @@ export class LeaveService {
   // ---- Leave balances ----
 
   async listBalances(user: JwtPayload, query: QueryLeaveBalancesDto): Promise<LeavePaginatedResult<any>> {
+    return this.withDevelopmentDiagnostics('listBalances', () => this.listBalancesQuery(user, query));
+  }
+
+  private async listBalancesQuery(user: JwtPayload, query: QueryLeaveBalancesDto): Promise<LeavePaginatedResult<any>> {
     const orgId = this.getOrgId(user);
     const page = query.page ?? 1;
     const pageSize = query.pageSize ?? 20;
     const skip = (page - 1) * pageSize;
 
     const where: Prisma.LeaveBalanceWhereInput = { organizationId: orgId };
+    const canViewOrganization = user.permissions?.includes('leave.manage.balances') ?? false;
 
-    if (query.employeeId) {
-      const employee = await this.prisma.employeeProfile.findFirst({
-        where: { id: query.employeeId, organizationId: orgId, deletedAt: null },
-      });
-      if (!employee) throw new NotFoundException('Employee not found');
+    if (query.employeeId || !canViewOrganization) {
+      const { employee } = await this.resolveEmployee(
+        user,
+        query.employeeId,
+        'leave.manage.balances',
+      );
       where.employeeProfileId = employee.id;
     }
 
@@ -366,18 +434,20 @@ export class LeaveService {
   // ---- Leave applications ----
 
   async listApplications(user: JwtPayload, query: QueryLeaveApplicationsDto): Promise<LeavePaginatedResult<any>> {
+    return this.withDevelopmentDiagnostics('listApplications', () => this.listApplicationsQuery(user, query));
+  }
+
+  private async listApplicationsQuery(user: JwtPayload, query: QueryLeaveApplicationsDto): Promise<LeavePaginatedResult<any>> {
     const orgId = this.getOrgId(user);
     const page = query.page ?? 1;
     const pageSize = query.pageSize ?? 20;
     const skip = (page - 1) * pageSize;
 
     const where: Prisma.LeaveApplicationWhereInput = { organizationId: orgId };
+    const canViewOrganization = user.permissions?.includes('leave.approve') ?? false;
 
-    if (query.employeeId) {
-      const employee = await this.prisma.employeeProfile.findFirst({
-        where: { id: query.employeeId, organizationId: orgId, deletedAt: null },
-      });
-      if (!employee) throw new NotFoundException('Employee not found');
+    if (query.employeeId || !canViewOrganization) {
+      const { employee } = await this.resolveEmployee(user, query.employeeId, 'leave.approve');
       where.employeeProfileId = employee.id;
     }
 
@@ -416,8 +486,13 @@ export class LeaveService {
 
   async getApplication(user: JwtPayload, id: string) {
     const orgId = this.getOrgId(user);
+    const canViewOrganization = user.permissions?.includes('leave.approve') ?? false;
     const application = await this.prisma.leaveApplication.findFirst({
-      where: { id, organizationId: orgId },
+      where: {
+        id,
+        organizationId: orgId,
+        ...(!canViewOrganization ? { employeeProfile: { userId: user.sub } } : {}),
+      },
       include: {
         leaveType: { select: { id: true, code: true, name: true, paid: true } },
         employeeProfile: {
@@ -463,6 +538,17 @@ export class LeaveService {
     let application: LeaveApplication;
     try {
       application = await this.prisma.$transaction(async (tx: any) => {
+        const overlapping = await tx.leaveApplication.findFirst({
+          where: {
+            organizationId: orgId,
+            employeeProfileId: employee.id,
+            status: { in: [LeaveStatus.PENDING, LeaveStatus.APPROVED] },
+            startDate: { lte: end },
+            endDate: { gte: start },
+          },
+          select: { id: true },
+        });
+        if (overlapping) throw new ConflictException('This request overlaps an existing pending or approved leave application');
         const balance = await this.currentBalance(tx, orgId, employee.id, leaveType.id, start);
         if (!balance) throw new NotFoundException('No leave balance found for the requested leave period');
 
@@ -553,7 +639,7 @@ export class LeaveService {
           include: {
             leaveType: { select: { id: true, code: true, name: true, paid: true } },
             employeeProfile: {
-              select: { id: true, employeeId: true, user: { select: { firstName: true, lastName: true, email: true } } },
+              select: { id: true, employeeId: true, userId: true, user: { select: { firstName: true, lastName: true, email: true } } },
             },
             approvals: { orderBy: { level: 'asc' } },
           },
@@ -725,7 +811,7 @@ export class LeaveService {
       if (application.status === LeaveStatus.CANCELLED) throw new ConflictException('Leave application already cancelled');
       if (application.status === LeaveStatus.REJECTED) throw new BadRequestException('Rejected leave applications cannot be cancelled');
 
-      const canManage = user.permissions?.includes('leave.manage.balances') || user.permissions?.includes('leave.approve') || user.permissions?.includes('leave.cancel');
+      const canManage = user.permissions?.includes('leave.cancel');
       const isOwner = application.employeeProfile?.userId === user.sub;
       if (!canManage && !isOwner) throw new ForbiddenException('You cannot cancel this leave application');
 

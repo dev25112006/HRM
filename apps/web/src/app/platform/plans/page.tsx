@@ -2,91 +2,36 @@
 
 import { useEffect, useState } from 'react';
 import * as P from '@/lib/platform';
+import { apiFetch } from '@/lib/http';
+
+type PlanEdit = { name: string; description: string; tierRank: string; entitlements: string; isActive: boolean };
+const blank: PlanEdit = { name: '', description: '', tierRank: '0', entitlements: '{\n  "modules": []\n}', isActive: false };
+async function adminPost(path: string, payload: unknown) {
+  const res = await apiFetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+  const body = await res.json(); if (!res.ok) throw new Error(body?.message ?? `HTTP ${res.status}`); return body;
+}
 
 export default function PlatformPlansPage() {
   const [plans, setPlans] = useState<P.PlatformPlan[]>([]);
-  const [key, setKey] = useState('');
-  const [name, setName] = useState('');
-  const [description, setDescription] = useState('');
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [message, setMessage] = useState<string | null>(null);
-
-  const load = async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      setPlans(await P.fetchPlans());
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load plans');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useEffect(() => { load(); }, []);
-
-  const create = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError(null);
-    setMessage(null);
-    try {
-      await P.createPlan({ key, name, description: description || undefined, isActive: true });
-      setMessage('Plan created.');
-      setKey('');
-      setName('');
-      setDescription('');
-      await load();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to create plan');
-    }
-  };
-
-  const toggle = async (plan: P.PlatformPlan) => {
-    try {
-      await P.updatePlan(plan.id, { isActive: !plan.isActive });
-      await load();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to update plan');
-    }
-  };
-
+  const [edits, setEdits] = useState<Record<string, PlanEdit>>({});
+  const [key, setKey] = useState(''); const [name, setName] = useState(''); const [description, setDescription] = useState('');
+  const [priceDraft, setPriceDraft] = useState<Record<string, { amount: string; interval: 'MONTHLY' | 'YEARLY' }>>({});
+  const [loading, setLoading] = useState(true); const [error, setError] = useState<string | null>(null); const [message, setMessage] = useState<string | null>(null);
+  const load = async () => { setLoading(true); setError(null); try { const rows = await P.fetchPlans(); setPlans(rows); setEdits(Object.fromEntries(rows.map((p) => [p.id, { name: p.name, description: p.description ?? '', tierRank: String((p as P.PlatformPlan & { tierRank?: number }).tierRank ?? 0), entitlements: JSON.stringify(p.entitlements ?? {}, null, 2), isActive: p.isActive }]))); } catch (err) { setError(err instanceof Error ? err.message : 'Failed to load plans'); } finally { setLoading(false); } };
+  useEffect(() => { void load(); }, []);
+  const create = async (e: React.FormEvent) => { e.preventDefault(); setError(null); setMessage(null); try { await P.createPlan({ key, name, description: description || undefined, isActive: false, tierRank: 0, entitlements: {} }); setMessage('Plan created inactive. Configure entitlements and a price before activation.'); setKey(''); setName(''); setDescription(''); await load(); } catch (err) { setError(err instanceof Error ? err.message : 'Failed to create plan'); } };
+  const save = async (plan: P.PlatformPlan) => { const edit = edits[plan.id] ?? blank; setError(null); setMessage(null); try { const entitlements = JSON.parse(edit.entitlements); await P.updatePlan(plan.id, { name: edit.name, description: edit.description || null, tierRank: Number(edit.tierRank), entitlements, isActive: edit.isActive }); setMessage(`${edit.name} saved. Renaming preserves the plan ID. Price versions already attached to subscriptions remain unchanged for the current billing period.`); await load(); } catch (err) { setError(err instanceof Error ? err.message : 'Could not save plan. Check the entitlements JSON.'); } };
+  const addPrice = async (plan: P.PlatformPlan) => { const draft = priceDraft[plan.id] ?? { amount: '', interval: 'MONTHLY' as const }; setError(null); setMessage(null); try { const parsed = Number(draft.amount); if (!Number.isSafeInteger(parsed) || parsed <= 0) throw new Error('Enter a positive amount in paise (minor currency units).'); await adminPost(`/api/v1/admin/plans/${plan.id}/prices`, { amountMinor: parsed, currency: 'INR', interval: draft.interval }); setPriceDraft({ ...priceDraft, [plan.id]: { ...draft, amount: '' } }); setMessage('A new immutable price version was saved. Current subscriptions keep their recorded price through the current period; the new price applies at future renewals.'); await load(); } catch (err) { setError(err instanceof Error ? err.message : 'Could not save price'); } };
   if (loading) return <div className="text-sm text-slate-500">Loading plans…</div>;
-
-  return (
-    <div className="space-y-6">
-      <h1 className="text-2xl font-semibold tracking-tight text-slate-900">Subscription plans</h1>
-      {error && <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">{error}</div>}
-      {message && <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-700">{message}</div>}
-
-      <form onSubmit={create} className="grid gap-3 rounded-xl border border-slate-200 bg-white p-5 shadow-card sm:grid-cols-4">
-        <input placeholder="Key" value={key} onChange={(e) => setKey(e.target.value)} className="rounded-lg border border-slate-200 px-3 py-2 text-sm" required />
-        <input placeholder="Name" value={name} onChange={(e) => setName(e.target.value)} className="rounded-lg border border-slate-200 px-3 py-2 text-sm" required />
-        <input placeholder="Description" value={description} onChange={(e) => setDescription(e.target.value)} className="rounded-lg border border-slate-200 px-3 py-2 text-sm" />
-        <button className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white">Create plan</button>
-      </form>
-
-      <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-card">
-        {plans.length === 0 ? <div className="px-4 py-8 text-sm text-slate-500">No plans.</div> : (
-          <div className="overflow-x-auto">
-            <table className="min-w-full text-left text-sm">
-              <thead className="bg-slate-50 text-xs uppercase tracking-wider text-slate-500">
-                <tr><th className="px-4 py-3">Key</th><th className="px-4 py-3">Name</th><th className="px-4 py-3">Active</th><th className="px-4 py-3">Action</th></tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {plans.map((p) => (
-                  <tr key={p.id} className="hover:bg-slate-50/60">
-                    <td className="px-4 py-3">{p.key}</td>
-                    <td className="px-4 py-3">{p.name}</td>
-                    <td className="px-4 py-3">{p.isActive ? 'Active' : 'Inactive'}</td>
-                    <td className="px-4 py-3"><button onClick={() => toggle(p)} className="text-blue-600">{p.isActive ? 'Deactivate' : 'Activate'}</button></td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </div>
-    </div>
-  );
+  return <div className="space-y-6"><header><h1 className="text-2xl font-semibold tracking-tight text-slate-900">Subscription plans</h1><p className="mt-1 text-sm text-slate-600">Configure display details, supported entitlements, and versioned prices. Plan keys remain stable when names change.</p></header>
+    {error && <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">{error}</div>}{message && <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-700">{message}</div>}
+    <form onSubmit={create} className="grid gap-3 rounded-xl border border-slate-200 bg-white p-5 shadow-card sm:grid-cols-4"><input placeholder="Stable key (e.g. team)" value={key} onChange={(e) => setKey(e.target.value)} className="rounded-lg border px-3 py-2 text-sm" required /><input placeholder="Display name" value={name} onChange={(e) => setName(e.target.value)} className="rounded-lg border px-3 py-2 text-sm" required /><input placeholder="Description" value={description} onChange={(e) => setDescription(e.target.value)} className="rounded-lg border px-3 py-2 text-sm" /><button className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white">Create inactive plan</button></form>
+    <div className="space-y-4">{plans.map((plan) => { const edit = edits[plan.id] ?? blank; const draft = priceDraft[plan.id] ?? { amount: '', interval: 'MONTHLY' as const }; return <article key={plan.id} className="space-y-4 rounded-xl border border-slate-200 bg-white p-5 shadow-card"><div className="flex flex-wrap items-center justify-between gap-2"><div><p className="text-xs font-medium uppercase tracking-wide text-slate-500">{plan.key} · rank {(plan as P.PlatformPlan & { tierRank?: number }).tierRank ?? 0}</p><h2 className="text-lg font-semibold">{plan.name}</h2></div><span className={`rounded-full px-2 py-1 text-xs ${plan.isActive ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}`}>{plan.isActive ? 'Active' : 'Inactive'}</span></div>
+      <div className="grid gap-3 md:grid-cols-3"><label className="text-xs text-slate-600">Display name<input value={edit.name} onChange={(e) => setEdits({ ...edits, [plan.id]: { ...edit, name: e.target.value } })} className="mt-1 w-full rounded border px-3 py-2 text-sm" /></label><label className="text-xs text-slate-600">Description<input value={edit.description} onChange={(e) => setEdits({ ...edits, [plan.id]: { ...edit, description: e.target.value } })} className="mt-1 w-full rounded border px-3 py-2 text-sm" /></label><label className="text-xs text-slate-600">Tier rank<input type="number" min="0" max="10000" value={edit.tierRank} onChange={(e) => setEdits({ ...edits, [plan.id]: { ...edit, tierRank: e.target.value } })} className="mt-1 w-full rounded border px-3 py-2 text-sm" /></label></div>
+      <label className="block text-xs text-slate-600">Entitlements JSON <span className="text-slate-400">(supported: maxEmployees/employeeLimit, maxStorageMb, modules)</span><textarea rows={5} value={edit.entitlements} onChange={(e) => setEdits({ ...edits, [plan.id]: { ...edit, entitlements: e.target.value } })} className="mt-1 w-full rounded border px-3 py-2 font-mono text-xs" /></label>
+      <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={edit.isActive} onChange={(e) => setEdits({ ...edits, [plan.id]: { ...edit, isActive: e.target.checked } })} /> Active (requires a configured INR monthly/yearly price and at least one module)</label>
+      <div className="flex flex-wrap items-center justify-between gap-3"><div className="flex flex-wrap gap-2">{(plan.prices ?? []).map((price) => <span key={price.id} className="rounded-md bg-slate-100 px-2 py-1 text-xs">{price.currency} {(price.amountMinor / 100).toFixed(2)} / {price.billingInterval.toLowerCase()} · v{price.version}</span>)}{!plan.prices?.length && <span className="text-xs text-slate-500">No prices configured</span>}</div><button onClick={() => void save(plan)} className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white">Save plan</button></div>
+      <div className="flex flex-wrap items-end gap-2 border-t pt-3"><label className="text-xs text-slate-600">Price (paise)<input type="number" min="1" value={draft.amount} onChange={(e) => setPriceDraft({ ...priceDraft, [plan.id]: { ...draft, amount: e.target.value } })} placeholder="e.g. 99000" className="mt-1 block rounded border px-3 py-2 text-sm" /></label><label className="text-xs text-slate-600">Cycle<select value={draft.interval} onChange={(e) => setPriceDraft({ ...priceDraft, [plan.id]: { ...draft, interval: e.target.value as 'MONTHLY' | 'YEARLY' } })} className="mt-1 block rounded border px-3 py-2 text-sm"><option value="MONTHLY">Monthly</option><option value="YEARLY">Yearly</option></select></label><button onClick={() => void addPrice(plan)} className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium">Add price version</button></div>
+    </article>; })}</div>
+  </div>;
 }

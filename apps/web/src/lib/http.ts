@@ -25,11 +25,20 @@ export async function refreshSession(): Promise<boolean> {
 
 function redirectToLogin() {
   if (redirectingToLogin || typeof window === 'undefined') return;
+  if (window.location.pathname === '/login') return;
   redirectingToLogin = true;
   window.location.assign('/login');
 }
 
-const NO_REFRESH_PATHS = ['/auth/login', '/auth/refresh', '/auth/logout'];
+const NO_REFRESH_PATHS = [
+  '/auth/login',
+  '/auth/password/forgot',
+  '/auth/password/reset',
+  '/auth/demo-login',
+  '/auth/refresh',
+  '/auth/logout',
+];
+const NO_REDIRECT_PATHS = [...NO_REFRESH_PATHS, '/auth/me'];
 
 export async function apiFetch(path: string, init: RequestInit = {}, retry = true): Promise<Response> {
   const url = `${API_BASE_URL}${path}`;
@@ -47,7 +56,9 @@ export async function apiFetch(path: string, init: RequestInit = {}, retry = tru
     if (refreshed) {
       return apiFetch(path, init, false);
     }
-    redirectToLogin();
+    if (!NO_REDIRECT_PATHS.some((prefix) => path.startsWith(prefix))) {
+      redirectToLogin();
+    }
   }
 
   return res;

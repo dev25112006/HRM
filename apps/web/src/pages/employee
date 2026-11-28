@@ -1,0 +1,20 @@
+import React from 'react';
+import { EmployeeLayout } from '@/layouts/EmployeeLayout';
+import { EmployeeNav } from '@/components/navigation/EmployeeNav';
+
+export const EmployeeDashboardPage: React.FC = () => {
+  return (
+    <EmployeeLayout>
+      <EmployeeNav />
+      <div className="p-6">
+        <h2 className="text-2xl font-bold mb-6">Employee Dashboard</h2>
+        <p className="text-lg">
+          Welcome to your employee self-service dashboard. You can view your profile,
+          attendance, leave balances, leave requests, and payslips.
+        </p>
+      </div>
+    </EmployeeLayout>
+  );
+};
+
+export default EmployeeDashboardPage;

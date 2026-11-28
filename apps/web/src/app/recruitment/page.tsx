@@ -1,6 +1,7 @@
 
 'use client';
 
+import Link from 'next/link';
 import { useCallback, useEffect, useState } from 'react';
 import { apiFetch } from '@/lib/http';
 
@@ -86,7 +87,7 @@ export default function RecruitmentPage() {
 
       if (response.status === 403) {
         throw new Error(
-          'Access denied. Your account needs the recruitment.jobs.manage permission.',
+          'Access denied. Your account needs the recruitment.view.dashboard permission.',
         );
       }
 
@@ -230,6 +231,24 @@ export default function RecruitmentPage() {
             </p>
           </div>
         </div>
+      </section>
+
+      <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        {[
+          { href: '/recruitment/candidates', label: 'Candidates', detail: 'Manage candidate profiles' },
+          { href: '/recruitment/applications', label: 'Applications', detail: 'Review pipeline and stage history' },
+          { href: '/recruitment/interviews', label: 'Interviews', detail: 'Schedule interviews and record feedback' },
+          { href: '/recruitment/offers', label: 'Offers', detail: 'Create offers and track decisions' },
+        ].map((item) => (
+          <Link
+            key={item.href}
+            href={item.href}
+            className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm transition hover:border-blue-300 hover:bg-blue-50"
+          >
+            <p className="font-medium text-slate-900">{item.label}</p>
+            <p className="mt-1 text-sm text-slate-500">{item.detail}</p>
+          </Link>
+        ))}
       </section>
 
       <p className="text-xs text-slate-400">

@@ -1,3 +1,4 @@
+﻿
 import {
   Controller,
   Get,
@@ -8,11 +9,21 @@ import {
   Query,
   ParseUUIDPipe,
   Req,
-  NotFoundException,
+  ForbiddenException,
+  UnauthorizedException,
+  UseInterceptors,
+  UploadedFile,
+  StreamableFile,
+  Res,
 } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
+import type { Response } from 'express';
+import { UploadedFile as UploadedBinaryFile } from '../common/uploaded-file';
+
 import { AuthenticatedRequest } from '../auth/auth.types';
 import { JwtPayload } from '../auth/crypto';
 import { Permissions } from '../auth/decorators/permissions.decorator';
+
 import { AttendanceService } from './attendance.service';
 import { CheckInDto } from './dto/check-in.dto';
 import { CheckOutDto } from './dto/check-out.dto';
@@ -26,69 +37,168 @@ import { AssignShiftDto } from './dto/assign-shift.dto';
 export class AttendanceController {
   constructor(private readonly service: AttendanceService) {}
 
+  private getUser(req: AuthenticatedRequest): JwtPayload {
+    if (!req.user) {
+      throw new UnauthorizedException('Authentication required');
+    }
+
+    return req.user;
+  }
+
+  private requireAnyPermission(
+    user: JwtPayload,
+    ...permissions: string[]
+  ): void {
+    if (!permissions.some((permission) => user.permissions?.includes(permission))) {
+      throw new ForbiddenException('Insufficient permissions');
+    }
+  }
+
   @Get()
   @Permissions('attendance.view')
-  findAll(@Req() req: AuthenticatedRequest, @Query() query: QueryAttendanceDto) {
-    return this.service.findAll(req.user as JwtPayload, query);
+  findAll(
+    @Req() req: AuthenticatedRequest,
+    @Query() query: QueryAttendanceDto,
+  ) {
+    const user = this.getUser(req);
+    this.requireAnyPermission(user, 'attendance.view', 'attendance.manage');
+
+    return this.service.findAll(user, query);
   }
 
   @Get('summary')
   @Permissions('attendance.view')
-  summary(@Req() req: AuthenticatedRequest, @Query('date') date?: string) {
-    return this.service.summary(req.user as JwtPayload, date);
+  summary(
+    @Req() req: AuthenticatedRequest,
+    @Query('date') date?: string,
+  ) {
+    const user = this.getUser(req);
+    this.requireAnyPermission(user, 'attendance.view', 'attendance.manage');
+
+    return this.service.summary(user, date);
   }
 
   @Get('shifts')
   @Permissions('attendance.view')
   listShifts(@Req() req: AuthenticatedRequest) {
-    return this.service.listShifts(req.user as JwtPayload);
+    const user = this.getUser(req);
+    this.requireAnyPermission(user, 'attendance.view', 'attendance.manage');
+
+    return this.service.listShifts(user);
   }
 
   @Post('shifts')
   @Permissions('attendance.manage')
-  createShift(@Req() req: AuthenticatedRequest, @Body() dto: CreateShiftDto) {
-    return this.service.createShift(req.user as JwtPayload, dto);
+  createShift(
+    @Req() req: AuthenticatedRequest,
+    @Body() dto: CreateShiftDto,
+  ) {
+    const user = this.getUser(req);
+    this.requireAnyPermission(user, 'attendance.manage');
+
+    return this.service.createShift(user, dto);
   }
 
   @Patch('shifts/:id')
   @Permissions('attendance.manage')
-  updateShift(@Req() req: AuthenticatedRequest, @Param('id', ParseUUIDPipe) id: string, @Body() dto: UpdateShiftDto) {
-    return this.service.updateShift(req.user as JwtPayload, id, dto);
+  updateShift(
+    @Req() req: AuthenticatedRequest,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: UpdateShiftDto,
+  ) {
+    const user = this.getUser(req);
+    this.requireAnyPermission(user, 'attendance.manage');
+
+    return this.service.updateShift(user, id, dto);
   }
 
   @Post('shift-assignments')
   @Permissions('attendance.manage')
-  assignShift(@Req() req: AuthenticatedRequest, @Body() dto: AssignShiftDto) {
-    return this.service.assignShift(req.user as JwtPayload, dto);
+  assignShift(
+    @Req() req: AuthenticatedRequest,
+    @Body() dto: AssignShiftDto,
+  ) {
+    const user = this.getUser(req);
+    this.requireAnyPermission(user, 'attendance.manage');
+
+    return this.service.assignShift(user, dto);
   }
 
   @Get('employees/:employeeId')
   @Permissions('attendance.view')
-  employeeHistory(@Req() req: AuthenticatedRequest, @Param('employeeId', ParseUUIDPipe) employeeId: string, @Query() query: QueryAttendanceDto) {
-    return this.service.employeeHistory(req.user as JwtPayload, employeeId, query);
+  employeeHistory(
+    @Req() req: AuthenticatedRequest,
+    @Param('employeeId', ParseUUIDPipe) employeeId: string,
+    @Query() query: QueryAttendanceDto,
+  ) {
+    const user = this.getUser(req);
+    this.requireAnyPermission(user, 'attendance.view', 'attendance.manage');
+
+    return this.service.employeeHistory(user, employeeId, query);
   }
 
   @Get(':id')
   @Permissions('attendance.view')
-  findOne(@Req() req: AuthenticatedRequest, @Param('id', ParseUUIDPipe) id: string) {
-    return this.service.findOne(req.user as JwtPayload, id);
+  findOne(
+    @Req() req: AuthenticatedRequest,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    const user = this.getUser(req);
+    this.requireAnyPermission(user, 'attendance.view', 'attendance.manage');
+
+    return this.service.findOne(user, id);
   }
 
   @Post('check-in')
   @Permissions('attendance.checkin')
-  checkIn(@Req() req: AuthenticatedRequest, @Body() dto: CheckInDto) {
-    return this.service.checkIn(req.user as JwtPayload, dto);
+  @UseInterceptors(FileInterceptor('image', { limits: { fileSize: 5 * 1024 * 1024, files: 1 } }))
+  checkIn(
+    @Req() req: AuthenticatedRequest,
+    @Body() dto: CheckInDto,
+    @UploadedFile() image?: UploadedBinaryFile,
+  ) {
+    const user = this.getUser(req);
+    this.requireAnyPermission(user, 'attendance.checkin', 'attendance.manage');
+
+    return this.service.checkIn(user, dto, image, req.headers?.['user-agent']);
   }
 
   @Post('check-out')
   @Permissions('attendance.checkout')
-  checkOut(@Req() req: AuthenticatedRequest, @Body() dto: CheckOutDto) {
-    return this.service.checkOut(req.user as JwtPayload, dto);
+  @UseInterceptors(FileInterceptor('image', { limits: { fileSize: 5 * 1024 * 1024, files: 1 } }))
+  checkOut(
+    @Req() req: AuthenticatedRequest,
+    @Body() dto: CheckOutDto,
+    @UploadedFile() image?: UploadedBinaryFile,
+  ) {
+    const user = this.getUser(req);
+    this.requireAnyPermission(user, 'attendance.checkout', 'attendance.manage');
+
+    return this.service.checkOut(user, dto, image, req.headers?.['user-agent']);
+  }
+
+  @Get(':id/evidence/:punch')
+  @Permissions('attendance.view')
+  async evidence(@Req() req: AuthenticatedRequest, @Param('id', ParseUUIDPipe) id: string, @Param('punch') punch: string, @Res({ passthrough: true }) response: Response) {
+    const user = this.getUser(req);
+    this.requireAnyPermission(user, 'attendance.view', 'attendance.manage');
+    if (punch !== 'check-in' && punch !== 'check-out') throw new ForbiddenException('Invalid evidence kind');
+    const result = await this.service.readEvidence(user, id, punch);
+    response.setHeader('Content-Type', result.contentType);
+    response.setHeader('Cache-Control', 'private, no-store');
+    return new StreamableFile(result.data);
   }
 
   @Patch(':id')
   @Permissions('attendance.manage')
-  update(@Req() req: AuthenticatedRequest, @Param('id', ParseUUIDPipe) id: string, @Body() dto: UpdateAttendanceDto) {
-    return this.service.update(req.user as JwtPayload, id, dto);
+  update(
+    @Req() req: AuthenticatedRequest,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: UpdateAttendanceDto,
+  ) {
+    const user = this.getUser(req);
+    this.requireAnyPermission(user, 'attendance.manage');
+
+    return this.service.update(user, id, dto);
   }
 }

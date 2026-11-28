@@ -1,4 +1,4 @@
-import { Injectable, CanActivate, ExecutionContext, UnauthorizedException } from '@nestjs/common';
+import { Injectable, CanActivate, ExecutionContext, UnauthorizedException, ForbiddenException } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { AuthService } from '../auth.service';
 import { IS_PUBLIC_KEY } from '../decorators/public.decorator';
@@ -26,6 +26,26 @@ export class JwtAuthGuard implements CanActivate {
     const payload = this.auth.verifyAccessToken(token);
     if (!payload) throw new UnauthorizedException('Invalid token');
 
+    if (this.prisma && payload.sub) {
+      const user = await this.prisma.user.findFirst({
+        where: { id: payload.sub, isActive: true, deletedAt: null },
+        select: { id: true, mustChangePassword: true, platformRole: { select: { scope: true } } },
+      });
+      if (!user) throw new UnauthorizedException('Inactive user');
+      if (user.mustChangePassword) throw new ForbiddenException('PASSWORD_CHANGE_REQUIRED');
+      if (payload.orgId === null && (!user.platformRole || user.platformRole.scope !== 'PLATFORM')) {
+        throw new UnauthorizedException('Inactive platform role');
+      }
+    }
+
+    if (this.prisma && payload.sid) {
+      const session = await this.prisma.session.findFirst({
+        where: { id: payload.sid, userId: payload.sub, revokedAt: null, expiresAt: { gt: new Date() } },
+        select: { id: true },
+      });
+      if (!session) throw new UnauthorizedException('Session revoked or expired');
+    }
+
     // Revalidate that the token's organization membership is still active.
     // This prevents revoked/deactivated memberships from continuing to use a
     // valid but stale access token.
@@ -35,6 +55,7 @@ export class JwtAuthGuard implements CanActivate {
           userId: payload.sub,
           organizationId: payload.orgId,
           isActive: true,
+          organization: { status: 'ACTIVE' },
         },
       });
       if (!membership) throw new UnauthorizedException('Inactive organization membership');

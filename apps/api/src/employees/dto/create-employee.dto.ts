@@ -5,14 +5,20 @@ import {
   IsEnum,
   IsDateString,
   IsUUID,
+  Matches,
+  MaxLength,
 } from 'class-validator';
 import { EmploymentType, EmploymentStatus, Gender } from '@prisma/client';
 
 export class CreateEmployeeDto {
   @IsString()
+  @MaxLength(100)
+  @Matches(/\S/, { message: 'firstName must not be empty or whitespace' })
   firstName!: string;
 
   @IsString()
+  @MaxLength(100)
+  @Matches(/\S/, { message: 'lastName must not be empty or whitespace' })
   lastName!: string;
 
   @IsOptional()
@@ -20,6 +26,7 @@ export class CreateEmployeeDto {
   middleName?: string;
 
   @IsEmail()
+  @MaxLength(254)
   workEmail!: string;
 
   @IsOptional()
@@ -28,11 +35,8 @@ export class CreateEmployeeDto {
 
   @IsOptional()
   @IsString()
+  @MaxLength(40)
   phone?: string;
-
-  @IsOptional()
-  @IsString()
-  employeeId?: string;
 
   @IsOptional()
   @IsUUID()

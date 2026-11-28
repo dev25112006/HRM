@@ -2,7 +2,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { UnauthorizedException } from '@nestjs/common';
 import { AuthService } from './auth.service';
 import { PrismaService } from '../prisma/prisma.service';
-import { JwtPayload, signJwt, verifyJwt, sha256 } from './crypto';
+import { JwtPayload, signJwt, verifyJwt, sha256, hashPassword, verifyPassword } from './crypto';
 import * as crypto from './crypto';
 
 const JWT_SECRET = 'test-secret';
@@ -18,8 +18,9 @@ describe('AuthService', () => {
     firstName: 'Jane',
     lastName: 'Doe',
     isActive: true,
+    mustChangePassword: false,
   };
-  const org = { id: 'org-1', name: 'Acme Corp', slug: 'acme' };
+  const org = { id: 'org-1', name: 'Acme Corp', slug: 'acme', status: 'ACTIVE' };
   const role = {
     id: 'role-1',
     key: 'admin',
@@ -37,14 +38,17 @@ describe('AuthService', () => {
   beforeEach(async () => {
     process.env.JWT_SECRET = JWT_SECRET;
     prisma = {
-      user: { findUnique: jest.fn() },
+      user: { findUnique: jest.fn(), findFirst: jest.fn(), update: jest.fn() },
       organizationMembership: { findFirst: jest.fn() },
       session: {
         create: jest.fn(),
         findFirst: jest.fn(),
         update: jest.fn(),
-        updateMany: jest.fn(),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
+      $transaction: jest.fn(async (callback: any) => callback(prisma)),
+      $executeRaw: jest.fn(),
+      auditLog: { create: jest.fn() },
     };
 
     const module: TestingModule = await Test.createTestingModule({
@@ -82,10 +86,25 @@ describe('AuthService', () => {
       );
     });
 
+    it('rejects a soft-deleted user', async () => {
+      prisma.user.findUnique.mockResolvedValueOnce({ ...baseUser, deletedAt: new Date() });
+      await expect(service.validateCredentials(baseUser.email, 'x')).rejects.toThrow(UnauthorizedException);
+    });
+
     it('returns the user when credentials are valid', async () => {
       jest.spyOn(crypto, 'verifyPassword').mockReturnValue(true);
       await expect(service.validateCredentials(baseUser.email, 'x')).resolves.toEqual(baseUser);
       jest.restoreAllMocks();
+    });
+
+    it('rejects an expired temporary credential even when its password is correct', async () => {
+      jest.spyOn(crypto, 'verifyPassword').mockReturnValue(true);
+      prisma.user.findUnique.mockResolvedValueOnce({ ...baseUser, mustChangePassword: true, temporaryPasswordExpiresAt: new Date(Date.now() - 1) });
+      try {
+        await expect(service.validateCredentials(baseUser.email, 'temporary-password')).rejects.toThrow('TEMPORARY_CREDENTIAL_EXPIRED');
+      } finally {
+        jest.restoreAllMocks();
+      }
     });
   });
 
@@ -118,6 +137,34 @@ describe('AuthService', () => {
         jest.restoreAllMocks();
       }
     });
+
+    it('marks a temporary-password session for first-login change', async () => {
+      jest.spyOn(crypto, 'verifyPassword').mockReturnValue(true);
+      prisma.user.findUnique.mockResolvedValueOnce({ ...baseUser, mustChangePassword: true, temporaryPasswordExpiresAt: new Date(Date.now() + 60_000) });
+      const result = await service.login(baseUser.email, 'temporary-password', {});
+      expect(result.mustChangePassword).toBe(true);
+      expect(service.verifyAccessToken(result.accessToken)?.mustChangePassword).toBe(true);
+      jest.restoreAllMocks();
+    });
+
+    it('keeps platform administrators in platform scope even if they have tenant memberships', async () => {
+      jest.spyOn(crypto, 'verifyPassword').mockReturnValue(true);
+      prisma.user.findUnique.mockResolvedValueOnce({
+        ...baseUser,
+        platformRole: { key: 'platform_admin', scope: 'PLATFORM' },
+        memberships: [membership],
+      });
+      try {
+        const result = await service.login(baseUser.email, 'pw', {});
+        expect(result.organization).toBeNull();
+        expect(result.role).toBe('platform_admin');
+        expect(prisma.session.create.mock.calls.at(-1)?.[0].data.organizationId).toBeNull();
+      } finally {
+        jest.restoreAllMocks();
+      }
+    });
+  });
+
   describe('refresh', () => {
     function issued(ttl = 10) {
       const token = signJwt(
@@ -140,16 +187,26 @@ describe('AuthService', () => {
         user: { isActive: true },
       };
       prisma.session.findFirst.mockResolvedValueOnce(session);
-      jest.spyOn(prisma.session, 'update').mockResolvedValueOnce({ id: 'sess-1', refreshTokenHash: 'new-hash' });
+      prisma.session.updateMany.mockResolvedValueOnce({ count: 1 });
 
       const result = await service.refresh(token);
       expect(result.accessToken).toBeTruthy();
       expect(result.refreshToken).not.toBe(token);
-      expect(prisma.session.update).toHaveBeenCalledWith({
-        where: { id: 'sess-1' },
+      expect(prisma.session.updateMany).toHaveBeenCalledWith({
+        where: { id: 'sess-1', refreshTokenHash: hash, revokedAt: null, expiresAt: { gt: expect.any(Date) } },
         data: expect.objectContaining({ refreshTokenHash: expect.any(String) }),
       });
       jest.restoreAllMocks();
+    });
+
+    it('rejects concurrent reuse after another request already rotated the refresh token', async () => {
+      const { token, hash } = issued();
+      prisma.session.findFirst.mockResolvedValueOnce({
+        id: 'sess-1', userId: 'user-1', organizationId: 'org-1', refreshTokenHash: hash,
+        expiresAt: new Date(Date.now() + 60_000), revokedAt: null, user: { isActive: true },
+      });
+      prisma.session.updateMany.mockResolvedValueOnce({ count: 0 });
+      await expect(service.refresh(token)).rejects.toThrow(UnauthorizedException);
     });
 
     it('rejects an expired session', async () => {
@@ -191,6 +248,73 @@ describe('AuthService', () => {
       await expect(service.logout(undefined)).resolves.toBeUndefined();
       expect(prisma.session.updateMany).not.toHaveBeenCalled();
     });
+  });
+
+describe('Auth Service - Registration', () => {
+  let service: AuthService;
+  let prisma: PrismaService;
+
+  beforeAll(async () => {
+    const module: TestingModule = await Test.createTestingModule({
+      imports: [],
+      providers: [
+        AuthService,
+        {
+          provide: PrismaService,
+          useValue: {
+            $transaction: async (fn: any) => fn(),
+            user: {
+              findUnique: async () => null,
+              create: async () => ({ id: 'user-1', email: 'test@test.com', passwordHash: 'hash', isActive: false }),
+            },
+            organization: {
+              findUnique: async () => null,
+              create: async () => ({ id: 'org-1', name: 'Test Org', slug: 'test-org', status: 'ACTIVE' }),
+            },
+            organizationMembership: {
+              create: async () => ({ id: 'membership-1', userId: 'user-1', organizationId: 'org-1', roleId: 'role-1', isActive: true, joinedAt: new Date() }),
+            },
+            role: {
+              findFirst: async () => null,
+              create: async () => ({ id: 'role-1', name: 'Org Admin', key: 'org_admin', scope: 'ORGANIZATION', organizationId: 'org-1', isSystem: true }),
+            },
+            permission: async () => [],
+            rolePermission: async () => {},
+            tenantSubscription: {
+              create: async () => ({ id: 'sub-1', organizationId: 'org-1', planId: 'plan-1', status: 'TRIAL', startsAt: new Date() }),
+            },
+            subscriptionPlan: {
+              findUnique: async () => ({ id: 'plan-1', key: 'starter', name: 'Starter', description: 'Starter plan', isActive: true }),
+            },
+            organizationInvitation: {
+              create: async () => ({ id: 'inv-1', organizationId: 'org-1', email: 'test@test.com', roleId: 'role-1', tokenHash: 'hash', expiresAt: new Date(Date.now() + 86400000), status: 'PENDING', invitedById: 'user-1' }),
+            },
+            session: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+          },
+        },
+      ],
+    }).compile();
+
+    service = module.get<AuthService>(AuthService);
+    prisma = module.get<PrismaService>(PrismaService);
+  });
+
+  it('blocks legacy organization registration so a paid checkout is required', async () => {
+    await expect(service.register({ companyName: 'Test Company', officialEmail: 'test@test.com', phone: '', country: '', industry: '', employeeCount: 1, adminName: 'Test Owner', adminEmail: 'test@test.com', password: 'Password123456', planKey: 'starter' })).rejects.toThrow('PAID_CHECKOUT_REQUIRED');
+  });
+
+  it('revokes a provided refresh token', async () => {
+    const token = signJwt(
+      { sub: 'user-1', email: 'a@b.c', orgId: 'org-1', role: null, permissions: [] },
+      JWT_SECRET,
+      10,
+    );
+    await expect(service.logout(token)).resolves.toBeUndefined();
+    expect((prisma as unknown as { session: { updateMany: jest.Mock } }).session.updateMany).toHaveBeenCalledWith({
+      where: { refreshTokenHash: sha256(token), revokedAt: null },
+      data: { revokedAt: expect.any(Date) },
+    });
+  });
   });
 
   describe('verifyAccessToken', () => {
@@ -255,6 +379,24 @@ describe('AuthService', () => {
     });
   });
 
+  describe('first-login password change', () => {
+    it('replaces and invalidates the temporary password and records no credential value', async () => {
+      const currentPassword = 'temporary-password-123';
+      const newPassword = 'a-different-password-456';
+      const accessToken = signJwt({ sub: baseUser.id, email: baseUser.email, orgId: org.id, role: 'org_admin', permissions: [], sid: 'sess-1' }, JWT_SECRET, 600);
+      prisma.session.findFirst.mockResolvedValue({ id: 'sess-1' });
+      prisma.user.findFirst.mockResolvedValue({ id: baseUser.id, passwordHash: hashPassword(currentPassword), mustChangePassword: true, temporaryPasswordExpiresAt: new Date(Date.now() + 60_000) });
+
+      await expect(service.changeInitialPassword(accessToken, currentPassword, newPassword, newPassword)).resolves.toEqual({ changed: true });
+      const updated = prisma.user.update.mock.calls[0][0].data;
+      expect(updated.mustChangePassword).toBe(false);
+      expect(updated.temporaryPasswordExpiresAt).toBeNull();
+      expect(verifyPassword(currentPassword, updated.passwordHash)).toBe(false);
+      expect(verifyPassword(newPassword, updated.passwordHash)).toBe(true);
+      expect(JSON.stringify(prisma.auditLog.create.mock.calls)).not.toContain(currentPassword);
+    });
+  });
+
   it('signJwt/verifyJwt round-trip consistently', () => {
     const token = signJwt(
       { sub: 'u', email: 'a@b.c', orgId: 'o', role: null, permissions: [] },
@@ -264,5 +406,3 @@ describe('AuthService', () => {
     expect(verifyJwt(token, JWT_SECRET)?.sub).toBe('u');
   });
 });
-
-  });

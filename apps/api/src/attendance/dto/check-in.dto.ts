@@ -1,4 +1,5 @@
-import { IsOptional, IsUUID, IsEnum, IsString, registerDecorator, ValidationOptions } from 'class-validator';
+import { IsOptional, IsUUID, IsEnum, IsString, IsNumber, IsDateString, Min, Max, registerDecorator, ValidationOptions } from 'class-validator';
+import { Type } from 'class-transformer';
 import { AttendanceSource } from '@prisma/client';
 
 function IsCalendarDate(validationOptions?: ValidationOptions) {
@@ -29,6 +30,18 @@ function IsCalendarDate(validationOptions?: ValidationOptions) {
 
 
 export class CheckInDto {
+  @IsOptional() @Type(() => Number) @IsNumber() @Min(-90) @Max(90)
+  latitude?: number;
+
+  @IsOptional() @Type(() => Number) @IsNumber() @Min(-180) @Max(180)
+  longitude?: number;
+
+  @IsOptional() @Type(() => Number) @IsNumber() @Min(0) @Max(100000)
+  accuracy?: number;
+
+  @IsOptional() @IsDateString()
+  locationCapturedAt?: string;
+
   @IsOptional()
   @IsUUID()
   employeeId?: string;

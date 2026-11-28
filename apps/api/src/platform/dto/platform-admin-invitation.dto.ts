@@ -36,9 +36,9 @@ export class AcceptPlatformAdminInvitationDto {
   @MinLength(8)
   password!: string;
 
-  @IsOptional()
   @IsString()
-  confirmPassword?: string;
+  @MinLength(8)
+  confirmPassword!: string;
 
   @IsOptional()
   @IsString()

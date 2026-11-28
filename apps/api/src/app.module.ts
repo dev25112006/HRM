@@ -8,12 +8,20 @@ import { EmployeesModule } from './employees/employees.module';
 import { AttendanceModule } from './attendance/attendance.module';
 import { LeaveModule } from './leave/leave.module';
 import { RecruitmentModule } from './recruitment/recruitment.module';
+import { PayrollModule } from './payroll/payroll.module';
 import { PlatformModule } from './platform/platform.module';
 import { AuthModule } from './auth/auth.module';
 import { JwtAuthGuard } from './auth/guards/jwt-auth.guard';
 import { PermissionsGuard } from './auth/guards/permissions.guard';
 import { TenantGuard } from './auth/tenant.guard';
 import { OriginGuard } from './common/origin.guard';
+import { SettingsModule } from './settings/settings.module';
+import { ProvisioningModule } from './provisioning/provisioning.module';
+import { CommerceModule } from './commerce/commerce.module';
+import { VendorsModule } from './vendors/vendors.module';
+import { SubscriptionAccessGuard } from './auth/subscription-access.guard';
+import { DocumentsModule } from './documents/documents.module';
+import { ReportsModule } from './reports/reports.module';
 
 @Module({
   imports: [
@@ -25,7 +33,14 @@ import { OriginGuard } from './common/origin.guard';
     AttendanceModule,
     LeaveModule,
     RecruitmentModule,
+    PayrollModule,
     PlatformModule,
+    SettingsModule,
+    ProvisioningModule,
+    CommerceModule,
+    VendorsModule,
+    DocumentsModule,
+    ReportsModule,
   ],
   controllers: [],
   providers: [
@@ -33,7 +48,7 @@ import { OriginGuard } from './common/origin.guard';
     { provide: APP_GUARD, useClass: JwtAuthGuard },
     { provide: APP_GUARD, useClass: TenantGuard },
     { provide: APP_GUARD, useClass: PermissionsGuard },
+    { provide: APP_GUARD, useClass: SubscriptionAccessGuard },
   ],
 })
 export class AppModule {}
-

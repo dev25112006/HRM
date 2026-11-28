@@ -10,6 +10,7 @@ import {
   IconLeave,
   IconPayroll,
   IconRecruitment,
+  IconVendors,
   IconReports,
   IconSettings,
   IconLogOut,
@@ -20,16 +21,18 @@ interface NavItem {
   label: string;
   icon: React.ComponentType<{ className?: string }>;
   disabled?: boolean;
+  permission?: string;
 }
 
 const mainNav: NavItem[] = [
   { href: '/dashboard', label: 'Dashboard', icon: IconDashboard },
-  { href: '/employees', label: 'Employees', icon: IconEmployees },
-  { href: '/attendance', label: 'Attendance', icon: IconAttendance },
-  { href: '/leave', label: 'Leave', icon: IconLeave },
-  { href: '/payroll', label: 'Payroll', icon: IconPayroll },
-  { href: '/recruitment', label: 'Recruitment', icon: IconRecruitment },
-  { href: '/reports', label: 'Reports', icon: IconReports },
+  { href: '/employees', label: 'Employees', icon: IconEmployees, permission: 'employees.view' },
+  { href: '/attendance', label: 'Attendance', icon: IconAttendance, permission: 'attendance.view' },
+  { href: '/leave', label: 'Leave', icon: IconLeave, permission: 'leave.view' },
+  { href: '/payroll', label: 'Payroll', icon: IconPayroll, permission: 'payroll.view' },
+  { href: '/recruitment', label: 'Recruitment', icon: IconRecruitment, permission: 'recruitment.view.dashboard' },
+  { href: '/vendors', label: 'Vendors', icon: IconVendors, permission: 'vendors.view' },
+  { href: '/reports', label: 'Reports', icon: IconReports, permission: 'reports.view' },
 ];
 
 const settingsNav: NavItem[] = [
@@ -51,31 +54,49 @@ export function Sidebar({
   user?: AuthUser | null;
   onLogout?: () => void;
 }) {
-  const pathname = usePathname();
+  const pathname = usePathname() || '/';
 
   const isActive = (href: string) => {
+    if (href === '/documents') return pathname === href;
     if (href === '/') return pathname === '/';
     return pathname.startsWith(href);
   };
+
+  const employeeNav: NavItem[] = [
+    { href: '/employee/dashboard', label: 'Dashboard', icon: IconDashboard },
+    { href: '/employee/profile', label: 'My Profile', icon: IconEmployees },
+    { href: '/attendance', label: 'Attendance', icon: IconAttendance },
+    { href: '/leave', label: 'Leave', icon: IconLeave },
+    { href: '/payroll', label: 'Payslips', icon: IconPayroll },
+    { href: '/documents', label: 'Documents', icon: IconEmployees },
+    { href: '/reports', label: 'My Reports', icon: IconReports },
+  ];
+  const navigation = user?.role === 'employee'
+    ? employeeNav
+    : [...mainNav.filter((item) => !item.permission || user?.permissions.includes(item.permission)),
+      ...(user && ['org_admin', 'hr_manager'].includes(user.role ?? '') && user.permissions.includes('subscriptions.view')
+        ? [{ href: '/subscription', label: 'Subscription', icon: IconSettings } as NavItem]
+        : []),
+      ...(user?.role === 'org_admin' || user?.permissions.includes('documents.view') || user?.permissions.includes('documents.self')
+        ? [{ href: '/documents', label: 'Documents', icon: IconEmployees } as NavItem]
+        : [])];
 
   return (
     <>
       <aside
         className={`fixed inset-y-0 left-0 z-40 flex flex-col bg-sidebar text-sidebar-foreground shadow-xl transition-all duration-200 md:static md:translate-x-0 ${open ? 'translate-x-0' : '-translate-x-full'} ${collapsed ? 'w-64 md:w-16' : 'w-64'}`}>
-        <div className="flex h-16 items-center gap-3 border-b border-white/10 px-5">
-          <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-brand-600 text-sm font-bold text-white shadow-sm">
+        <div className={`flex h-16 items-center gap-3 border-b border-white/10 ${collapsed ? 'justify-center px-1' : 'px-5'}`}>
+          <span className={`flex h-9 w-9 items-center justify-center rounded-lg bg-brand-600 text-sm font-bold text-white shadow-sm ${collapsed ? 'md:hidden' : ''}`}>
             H
           </span>
-          {!collapsed && (
-            <div className="min-w-0">
-              <p className="truncate text-sm font-semibold tracking-tight text-white">HRM Software</p>
+          <div className={`min-w-0 ${collapsed ? 'md:hidden' : ''}`}>
+              <p className="truncate text-sm font-semibold tracking-tight text-white">MYR HRM</p>
               <p className="truncate text-xs text-slate-400">{user?.organization?.name ?? 'Acme Corp.'}</p>
-            </div>
-          )}
+          </div>
           {onToggleCollapse && (
             <button
               type="button"
-              className="ml-auto rounded-md p-1.5 text-slate-400 hover:bg-white/10 hover:text-white focus-visible:ring-2 focus-visible:ring-brand-400"
+              className={`${collapsed ? 'ml-auto md:mx-auto' : 'ml-auto'} rounded-md p-1.5 text-slate-400 hover:bg-white/10 hover:text-white focus-visible:ring-2 focus-visible:ring-brand-400`}
               aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
               onClick={onToggleCollapse}
             >
@@ -100,16 +121,18 @@ export function Sidebar({
           </button>
         </div>
 
-        <nav className="flex flex-1 flex-col overflow-y-auto px-3 py-4">
+        <nav className={`flex flex-1 flex-col overflow-y-auto py-4 ${collapsed ? 'px-3 md:px-2' : 'px-3'}`}>
           <ul className="space-y-1">
-            {mainNav.map((item) => {
+            {navigation.map((item) => {
               const active = isActive(item.href);
               const Icon = item.icon;
               return (
                 <li key={item.href}>
                   <Link
                     href={item.href}
-                    className={`group flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors focus-visible:ring-2 focus-visible:ring-brand-400 ${
+                    title={collapsed ? item.label : undefined}
+                    aria-label={collapsed ? item.label : undefined}
+                    className={`group relative flex items-center rounded-lg py-2 text-sm font-medium transition-colors focus-visible:ring-2 focus-visible:ring-brand-400 ${collapsed ? 'gap-3 px-3 md:justify-center md:px-0' : 'gap-3 px-3'} ${
                       active
                         ? 'bg-brand-500/15 text-white'
                         : 'text-slate-300 hover:bg-white/5 hover:text-white'
@@ -118,9 +141,9 @@ export function Sidebar({
                     onClick={onClose}
                   >
                     <Icon className="h-5 w-5 shrink-0" aria-hidden="true" />
-                    {!collapsed && <span className="truncate">{item.label}</span>}
+                    <span className={`truncate ${collapsed ? 'md:hidden' : ''}`}>{item.label}</span>
                     {active && (
-                      <span className="ml-auto h-1.5 w-1.5 rounded-full bg-brand-400" aria-hidden="true" />
+                      <span className={`h-1.5 w-1.5 rounded-full bg-brand-400 ${collapsed ? 'absolute right-1' : 'ml-auto'}`} aria-hidden="true" />
                     )}
                   </Link>
                 </li>
@@ -128,8 +151,8 @@ export function Sidebar({
             })}
           </ul>
 
-          <div className="mt-6 border-t border-white/10 pt-4">
-            <p className="px-3 pb-2 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+          <div className={`${collapsed ? 'mt-3 md:mt-3' : 'mt-6'} border-t border-white/10 pt-4`}>
+            <p className={`px-3 pb-2 text-[11px] font-semibold uppercase tracking-wider text-slate-500 ${collapsed ? 'md:hidden' : ''}`}>
               Company
             </p>
             <ul className="space-y-1">
@@ -140,7 +163,9 @@ export function Sidebar({
                   <li key={item.href}>
                     <Link
                       href={item.href}
-                      className={`group flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors focus-visible:ring-2 focus-visible:ring-brand-400 ${
+                      title={collapsed ? item.label : undefined}
+                      aria-label={collapsed ? item.label : undefined}
+                      className={`group relative flex items-center py-2 text-sm font-medium transition-colors focus-visible:ring-2 focus-visible:ring-brand-400 ${collapsed ? 'gap-3 px-3 md:justify-center md:px-0' : 'gap-3 px-3'} ${
                         active
                           ? 'bg-brand-500/15 text-white'
                           : 'text-slate-300 hover:bg-white/5 hover:text-white'
@@ -149,7 +174,7 @@ export function Sidebar({
                       onClick={onClose}
                     >
                       <Icon className="h-5 w-5 shrink-0" aria-hidden="true" />
-                      {!collapsed && <span className="truncate">{item.label}</span>}
+                      <span className={`truncate ${collapsed ? 'md:hidden' : ''}`}>{item.label}</span>
                     </Link>
                   </li>
                 );
@@ -158,7 +183,7 @@ export function Sidebar({
           </div>
 
           <div className="mt-auto border-t border-white/10 pt-4">
-            <div className="flex items-center gap-3 rounded-lg px-3 py-2">
+            <div className={`flex items-center gap-3 rounded-lg py-2 ${collapsed ? 'px-3 md:justify-center md:px-0' : 'px-3'}`}>
               {(() => {
                 const displayName = user
                   ? user.firstName
@@ -170,15 +195,13 @@ export function Sidebar({
                   : '?';
                 return (
                   <>
-                    <span className="flex h-9 w-9 items-center justify-center rounded-full bg-slate-700 text-sm font-semibold text-white">
+                  <span className={`flex h-9 w-9 items-center justify-center rounded-full bg-slate-700 text-sm font-semibold text-white ${collapsed ? 'md:hidden' : ''}`}>
                       {initials}
-                    </span>
-                    {!collapsed && (
-                      <div className="min-w-0 flex-1">
+                  </span>
+                  <div className={`min-w-0 flex-1 ${collapsed ? 'md:hidden' : ''}`}>
                         <p className="truncate text-sm font-medium text-white">{displayName ?? 'Not signed in'}</p>
                         <p className="truncate text-xs text-slate-400">{user?.role ?? 'Guest'}</p>
-                      </div>
-                    )}
+                  </div>
                   </>
                 );
               })()}
@@ -189,10 +212,12 @@ export function Sidebar({
                 onClose();
                 onLogout?.();
               }}
-              className="mt-1 flex w-full items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium text-slate-300 transition-colors hover:bg-white/5 hover:text-white focus-visible:ring-2 focus-visible:ring-brand-400"
+              title={collapsed ? 'Sign out' : undefined}
+              aria-label={collapsed ? 'Sign out' : undefined}
+              className={`mt-1 flex w-full items-center rounded-lg py-2 text-sm font-medium text-slate-300 transition-colors hover:bg-white/5 hover:text-white focus-visible:ring-2 focus-visible:ring-brand-400 ${collapsed ? 'gap-3 px-3 md:justify-center md:px-0' : 'gap-3 px-3'}`}
             >
               <IconLogOut className="h-5 w-5 shrink-0" aria-hidden="true" />
-              {!collapsed && <span>Sign out</span>}
+              <span className={collapsed ? 'md:hidden' : ''}>Sign out</span>
             </button>
           </div>
         </nav>

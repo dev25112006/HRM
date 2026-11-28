@@ -1,0 +1,20 @@
+import React from 'react';
+import { HrManagerLayout } from '@/layouts/HrManagerLayout';
+import { HrNav } from '@/components/navigation/HrNav';
+
+export const HrDashboardPage: React.FC = () => {
+  return (
+    <HrManagerLayout>
+      <HrNav />
+      <div className="p-6">
+        <h2 className="text-2xl font-bold mb-6">HR Manager Dashboard</h2>
+        <p className="text-lg">
+          Welcome to the HR manager dashboard. You can access employees, attendance,
+          leave approvals, recruitment, and payroll according to your permissions.
+        </p>
+      </div>
+    </HrManagerLayout>
+  );
+};
+
+export default HrDashboardPage;

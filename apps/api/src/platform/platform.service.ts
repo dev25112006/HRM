@@ -1,12 +1,97 @@
 import { Injectable, NotFoundException, BadRequestException, ForbiddenException, ConflictException, HttpException, HttpStatus } from '@nestjs/common';
 import { OrganizationStatus, Prisma, SubscriptionStatus, PublicDemoRequestStatus } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
-import { JwtPayload } from '../auth/crypto';
-import { hashPassword, randomToken, sha256 } from '../auth/crypto';
+import { JwtPayload, hashPassword, randomToken, sha256 } from '../auth/crypto';
+import { PlanEntitlementService } from './plan-entitlement.service';
+import { assertSellablePlan, validatePlanEntitlements } from './plan-configuration';
+import { CommerceService } from '../commerce/commerce.service';
+import { CreateProvisionedAdminDto, ResendProvisionedAdminCredentialsDto } from './dto/manual-provisioning.dto';
 
 @Injectable()
 export class PlatformService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly planEntitlementService: PlanEntitlementService,
+    private readonly commerce: CommerceService,
+  ) {}
+
+  async getDocumentPlatformOverview(user: JwtPayload) {
+    await this.assertAccess(user, 'platform.documents.view');
+    const rows = await this.prisma.$queryRaw<Array<{ organizations: bigint; documents: bigint; pending: bigint; approved: bigint; rejected: bigint }>>(Prisma.sql`
+      SELECT COUNT(DISTINCT d."organizationId")::bigint AS "organizations",
+        COUNT(v."id")::bigint AS "documents",
+        COUNT(v."id") FILTER (WHERE v."status" IN ('SUBMITTED', 'UNDER_REVIEW'))::bigint AS "pending",
+        COUNT(v."id") FILTER (WHERE v."status" = 'APPROVED')::bigint AS "approved",
+        COUNT(v."id") FILTER (WHERE v."status" IN ('REJECTED', 'RESUBMISSION_REQUIRED'))::bigint AS "rejected"
+      FROM "EmployeeDocument" d LEFT JOIN "DocumentVersion" v ON v."employeeDocumentId" = d."id" AND v."version" = d."currentVersionNumber"`);
+    const totals = rows[0];
+    return { scope: 'platform_aggregate', organizationsWithDocuments: Number(totals?.organizations ?? 0), currentDocuments: Number(totals?.documents ?? 0), pendingReview: Number(totals?.pending ?? 0), approved: Number(totals?.approved ?? 0), rejectedOrResubmission: Number(totals?.rejected ?? 0), employeeRecordsExposed: false };
+  }
+
+  async getDashboardStats() {
+    const now = new Date();
+    const [
+      totalOrganizations,
+      activeOrganizations,
+      suspendedOrganizations,
+      trialOrganizations,
+      expiredTrials,
+      pendingDemos,
+      activeSubscriptions,
+    ] = await Promise.all([
+      this.prisma.organization.count(),
+      this.prisma.organization.count({ where: { status: OrganizationStatus.ACTIVE } }),
+      this.prisma.organization.count({ where: { status: OrganizationStatus.SUSPENDED } }),
+      this.prisma.tenantSubscription.count({ where: { status: SubscriptionStatus.TRIAL } }),
+      this.prisma.tenantSubscription.count({
+        where: { status: SubscriptionStatus.TRIAL, trialEndsAt: { lt: now } },
+      }),
+      this.prisma.publicDemoRequest.count({ where: { status: PublicDemoRequestStatus.NEW } }),
+      this.prisma.tenantSubscription.count({ where: { status: SubscriptionStatus.ACTIVE } }),
+    ]);
+
+    return {
+      totalOrganizations,
+      activeOrganizations,
+      suspendedOrganizations,
+      trialOrganizations,
+      expiredTrials,
+      pendingDemos,
+      activeSubscriptions,
+    };
+  }
+
+  async getRecentActivity() {
+    const recentOrgs = await this.prisma.organization.findMany({
+      orderBy: { createdAt: 'desc' },
+      take: 10,
+      include: { _count: { select: { memberships: true, employeeProfiles: true } } },
+    });
+
+    return recentOrgs.map((org) => ({
+      id: org.id,
+      name: org.name,
+      status: org.status,
+      employeeCount: org._count.employeeProfiles,
+      memberCount: org._count.memberships,
+      createdAt: org.createdAt,
+    }));
+  }
+
+  async getOrganizationSummary(orgId: string) {
+    const organization = await this.prisma.organization.findUnique({
+      where: { id: orgId },
+      include: {
+        memberships: {
+          include: { role: { include: { permissions: true } } },
+        },
+        tenantSubscription: { include: { plan: true } },
+      },
+    });
+
+    if (!organization) throw new NotFoundException('Organization not found');
+    return organization;
+  }
 
   private async assertAccess(user: JwtPayload, permission: string) {
     const dbUser = await this.prisma.user.findUnique({
@@ -36,6 +121,26 @@ export class PlatformService {
     });
     if (!organization) throw new NotFoundException('Organization not found');
     return organization;
+  }
+
+  async getOrganizationLeaveTypes(user: JwtPayload, id: string) {
+    await this.assertAccess(user, 'platform.tenants.view');
+    const organization = await this.prisma.organization.findUnique({ where: { id }, select: { id: true, name: true } });
+    if (!organization) throw new NotFoundException('Organization not found');
+    const leaveTypes = await this.prisma.leaveType.findMany({
+      where: { organizationId: id, deletedAt: null },
+      orderBy: { name: 'asc' },
+      select: {
+        id: true, code: true, name: true, description: true, paid: true,
+        annualEntitlementDays: true, carryForwardDays: true, maxConsecutiveDays: true,
+        advanceNoticeDays: true, requiresDocument: true, isActive: true,
+        _count: { select: { applications: true, balances: true } },
+      },
+    });
+    return {
+      organization,
+      data: leaveTypes.map(({ _count, ...leaveType }) => ({ ...leaveType, usage: _count })),
+    };
   }
 
   async updateOrganizationStatus(user: JwtPayload, id: string, status: OrganizationStatus) {
@@ -80,68 +185,84 @@ export class PlatformService {
     return slug;
   }
 
-  async provisionOrganization(user: JwtPayload, dto: any) {
-    await this.assertAccess(user, 'platform.tenants.manage');
-    if (!dto?.name || !dto?.adminEmail) throw new BadRequestException('Organization name and admin email are required');
-
-    const slug = await this.uniqueSlug(dto.name, dto.slug);
-    const rawToken = randomToken();
-    const tokenHash = sha256(rawToken);
-    const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
-
-    const result = await this.prisma.$transaction(async (tx: any) => {
-      const organization = await tx.organization.create({
-        data: { name: dto.name, slug, status: 'ACTIVE' },
-      });
-
-      let role = await tx.role.findFirst({ where: { organizationId: organization.id, key: 'org_admin' } });
-      if (!role) {
-        role = await tx.role.create({
-          data: { name: 'Organization Admin', key: 'org_admin', scope: 'ORGANIZATION', organizationId: organization.id, isSystem: true },
-        });
-      }
-
-      const permissions = await tx.permission.findMany();
-      await tx.rolePermission.createMany({
-        data: permissions.map((permission: any) => ({ roleId: role.id, permissionId: permission.id })),
-        skipDuplicates: true,
-      });
-
-      const invitation = await tx.organizationInvitation.create({
-        data: {
-          organizationId: organization.id,
-          email: dto.adminEmail,
-          roleId: role.id,
-          tokenHash,
-          expiresAt,
-          invitedById: user.sub,
-          status: 'PENDING',
-        },
-      });
-
-      if (dto.planKey) {
-        const plan = await tx.subscriptionPlan.findUnique({ where: { key: dto.planKey } });
-        if (!plan) throw new NotFoundException('Subscription plan not found');
-        await tx.tenantSubscription.create({
-          data: { organizationId: organization.id, planId: plan.id, status: 'TRIAL', startsAt: new Date() },
-        });
-      }
-
-      await tx.auditLog.create({
-        data: {
-          userId: user.sub,
-          organizationId: organization.id,
-          action: 'platform.organization.provision',
-          entityType: 'Organization',
-          entityId: organization.id,
-          newValues: { name: organization.name, slug: organization.slug, adminEmail: dto.adminEmail } as Prisma.InputJsonValue,
-        },
-      });
-
-      return { organization, invitation, role };
+  async listPendingAccountProvisioning(user: JwtPayload) {
+    await this.assertAccess(user, 'platform.tenants.view');
+    return this.prisma.provisioningRequest.findMany({
+      where: {
+        status: { in: ['AWAITING_ACCOUNT_PROVISIONING', 'COMPLETED'] },
+        order: { status: 'COMPLETED', payments: { some: { status: 'SUCCEEDED', verifiedAt: { not: null } } } },
+      },
+      orderBy: { createdAt: 'asc' },
+      include: {
+        order: { select: { id: true, organizationName: true, ownerName: true, ownerEmail: true, amountMinor: true, currency: true, plan: { select: { id: true, key: true, name: true } }, payments: { where: { status: 'SUCCEEDED', verifiedAt: { not: null } }, select: { provider: true, verifiedAt: true }, take: 1 }, emailAttempts: { where: { kind: 'MANUAL_WELCOME' }, orderBy: { createdAt: 'desc' }, take: 1, select: { kind: true, status: true, createdAt: true, sentAt: true } } } },
+        organization: { include: { tenantSubscription: { include: { plan: { select: { id: true, key: true, name: true } } } } } },
+        primaryAdmin: { select: { id: true, email: true, firstName: true, lastName: true } },
+      },
     });
+  }
 
-    return { ...result, invitationToken: rawToken };
+  async createProvisionedAdmin(user: JwtPayload, orderId: string, dto: CreateProvisionedAdminDto) {
+    await this.assertAccess(user, 'platform.tenants.manage');
+    const adminEmail = dto.adminEmail.trim().toLowerCase();
+    const organizationEmail = dto.organizationEmail.trim().toLowerCase();
+    const existingUser = await this.prisma.user.findFirst({ where: { email: { equals: adminEmail, mode: 'insensitive' } }, select: { id: true } });
+    if (existingUser) throw new ConflictException('ADMIN_EMAIL_ALREADY_IN_USE');
+    const provisioning = await this.prisma.provisioningRequest.findUnique({ where: { orderId }, include: { organization: true, order: { include: { payments: true } }, primaryAdmin: true } });
+    if (!provisioning?.organization || provisioning.status !== 'AWAITING_ACCOUNT_PROVISIONING' || provisioning.organization.status !== OrganizationStatus.PENDING_PROVISIONING) throw new ConflictException('ACCOUNT_PROVISIONING_NOT_PENDING');
+    if (provisioning.primaryAdminUserId || provisioning.primaryAdmin) throw new ConflictException('PRIMARY_ADMIN_ALREADY_CREATED');
+    if (provisioning.order.status !== 'COMPLETED' || !provisioning.order.payments.some((payment) => payment.status === 'SUCCEEDED' && payment.verifiedAt)) throw new ConflictException('VERIFIED_PAYMENT_REQUIRED');
+    const duplicateOrganizationEmail = await this.prisma.organization.findFirst({ where: { email: { equals: organizationEmail, mode: 'insensitive' }, id: { not: provisioning.organization.id }, deletedAt: null }, select: { id: true } });
+    if (duplicateOrganizationEmail) throw new ConflictException('ORGANIZATION_EMAIL_ALREADY_IN_USE');
+    const plan = await this.prisma.subscriptionPlan.findUnique({ where: { id: dto.planId } });
+    if (!plan) throw new NotFoundException('SUBSCRIPTION_PLAN_NOT_FOUND');
+    const temporaryPassword = dto.temporaryPassword ?? randomToken(18);
+    const [firstName = 'Admin', ...lastNameParts] = dto.adminFullName.trim().split(/\s+/);
+    const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
+    let created: { id: string; email: string; firstName: string; lastName: string };
+    try {
+      created = await this.prisma.$transaction(async (tx) => {
+        const current = await tx.provisioningRequest.findUnique({ where: { orderId }, include: { organization: true, order: { include: { payments: true } } } });
+        if (!current?.organization || current.status !== 'AWAITING_ACCOUNT_PROVISIONING' || current.organization.status !== OrganizationStatus.PENDING_PROVISIONING || current.primaryAdminUserId) throw new ConflictException('ACCOUNT_PROVISIONING_NOT_PENDING');
+        if (current.order.status !== 'COMPLETED' || !current.order.payments.some((payment) => payment.status === 'SUCCEEDED' && payment.verifiedAt)) throw new ConflictException('VERIFIED_PAYMENT_REQUIRED');
+        if (await tx.user.findFirst({ where: { email: { equals: adminEmail, mode: 'insensitive' } }, select: { id: true } })) throw new ConflictException('ADMIN_EMAIL_ALREADY_IN_USE');
+        if (await tx.organization.findFirst({ where: { email: { equals: organizationEmail, mode: 'insensitive' }, id: { not: current.organization.id }, deletedAt: null }, select: { id: true } })) throw new ConflictException('ORGANIZATION_EMAIL_ALREADY_IN_USE');
+        const role = await tx.role.findFirst({ where: { organizationId: current.organization.id, key: 'org_admin', scope: 'ORGANIZATION' } });
+        if (!role) throw new NotFoundException('ORGANIZATION_ADMIN_ROLE_NOT_FOUND');
+        const admin = await tx.user.create({ data: { email: adminEmail, passwordHash: hashPassword(temporaryPassword), firstName, lastName: lastNameParts.join(' '), isActive: true, emailVerified: true, mustChangePassword: true, temporaryPasswordExpiresAt: expiresAt } });
+        await tx.organizationMembership.create({ data: { userId: admin.id, organizationId: current.organization.id, roleId: role.id, isActive: true } });
+        await tx.organization.update({ where: { id: current.organization.id }, data: { name: dto.organizationName.trim(), email: organizationEmail, status: dto.organizationStatus } });
+        await tx.tenantSubscription.update({ where: { organizationId: current.organization.id }, data: { planId: plan.id, priceId: null, entitlements: plan.entitlements ?? Prisma.JsonNull } });
+        await tx.provisioningRequest.update({ where: { id: current.id }, data: { status: 'COMPLETED', primaryAdminUserId: admin.id } });
+        await tx.auditLog.create({ data: { userId: user.sub, organizationId: current.organization.id, action: 'tenant.organization_account.created', entityType: 'Organization', entityId: current.organization.id, newValues: { orderId, organizationEmail, status: dto.organizationStatus, planId: plan.id } as Prisma.InputJsonValue } });
+        await tx.auditLog.create({ data: { userId: user.sub, organizationId: current.organization.id, action: 'tenant.primary_admin.created', entityType: 'User', entityId: admin.id, newValues: { email: admin.email, role: role.key, temporaryCredentialRequired: true } as Prisma.InputJsonValue } });
+        await tx.auditLog.create({ data: { userId: user.sub, organizationId: current.organization.id, action: 'tenant.credential.issued', entityType: 'User', entityId: admin.id, newValues: { delivery: 'welcome_email', expiresAt: expiresAt.toISOString(), requiresPasswordChange: true } as Prisma.InputJsonValue } });
+        return { id: admin.id, email: admin.email, firstName: admin.firstName, lastName: admin.lastName };
+      }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') throw new ConflictException('ADMIN_EMAIL_ALREADY_IN_USE');
+      throw error;
+    }
+    const emailDelivery = await this.commerce.sendProvisioningWelcomeEmail({ orderId, organizationId: provisioning.organization.id, adminUserId: created.id, actorId: user.sub, organizationName: dto.organizationName.trim(), loginEmail: adminEmail, temporaryPassword });
+    return { organizationId: provisioning.organization.id, admin: created, emailDelivery };
+  }
+
+  async resendProvisionedAdminCredentials(user: JwtPayload, orderId: string, dto: { temporaryPassword?: string }) {
+    await this.assertAccess(user, 'platform.tenants.manage');
+    const provisioning = await this.prisma.provisioningRequest.findUnique({ where: { orderId }, include: { organization: true, order: { include: { payments: true } }, primaryAdmin: true } });
+    if (!provisioning?.organization || !provisioning.primaryAdmin || provisioning.status !== 'COMPLETED') throw new NotFoundException('PROVISIONED_ADMIN_NOT_FOUND');
+    if (provisioning.order.status !== 'COMPLETED' || !provisioning.order.payments.some((payment) => payment.status === 'SUCCEEDED' && payment.verifiedAt)) throw new ConflictException('VERIFIED_PAYMENT_REQUIRED');
+    const temporaryPassword = dto.temporaryPassword ?? randomToken(18);
+    const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
+    await this.prisma.$transaction(async (tx) => {
+      const current = await tx.provisioningRequest.findUnique({ where: { id: provisioning.id }, include: { primaryAdmin: true } });
+      if (!current?.primaryAdmin || current.primaryAdmin.id !== provisioning.primaryAdmin!.id || current.status !== 'COMPLETED') throw new ConflictException('PROVISIONED_ADMIN_NOT_FOUND');
+      await tx.user.update({ where: { id: current.primaryAdmin.id }, data: { passwordHash: hashPassword(temporaryPassword), mustChangePassword: true, temporaryPasswordExpiresAt: expiresAt } });
+      await tx.session.updateMany({ where: { userId: current.primaryAdmin.id, revokedAt: null }, data: { revokedAt: new Date() } });
+      await tx.auditLog.create({ data: { userId: user.sub, organizationId: provisioning.organization!.id, action: 'tenant.credential.reset', entityType: 'User', entityId: current.primaryAdmin.id, newValues: { delivery: 'welcome_email', expiresAt: expiresAt.toISOString(), requiresPasswordChange: true } as Prisma.InputJsonValue } });
+      await tx.auditLog.create({ data: { userId: user.sub, organizationId: provisioning.organization!.id, action: 'tenant.credential.issued', entityType: 'User', entityId: current.primaryAdmin.id, newValues: { delivery: 'welcome_email', expiresAt: expiresAt.toISOString(), requiresPasswordChange: true } as Prisma.InputJsonValue } });
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+    const emailDelivery = await this.commerce.sendProvisioningWelcomeEmail({ orderId, organizationId: provisioning.organization.id, adminUserId: provisioning.primaryAdmin.id, actorId: user.sub, organizationName: provisioning.organization.name, loginEmail: provisioning.primaryAdmin.email, temporaryPassword });
+    return { organizationId: provisioning.organization.id, emailDelivery };
   }
 
   async createInvitation(user: JwtPayload, dto: any) {
@@ -158,6 +279,7 @@ export class PlatformService {
       role = await this.prisma.role.findFirst({ where: { organizationId: dto.organizationId, key: 'org_admin' } });
       if (!role) throw new NotFoundException('Default organization admin role not found');
     }
+    if (role.key === 'org_admin') throw new BadRequestException('PRIMARY_ADMIN_REQUIRES_MANUAL_PROVISIONING');
 
     const existingPending = await this.prisma.organizationInvitation.findFirst({
       where: { organizationId: dto.organizationId, email: dto.email, status: 'PENDING', expiresAt: { gt: new Date() } },
@@ -203,6 +325,7 @@ export class PlatformService {
       include: { organization: true, role: true },
     });
     if (!invitation) throw new BadRequestException('Invalid invitation token');
+    if (invitation.role?.key === 'org_admin') throw new BadRequestException('PRIMARY_ADMIN_REQUIRES_MANUAL_PROVISIONING');
     if (invitation.status !== 'PENDING') throw new BadRequestException('Invitation is no longer pending');
     if (invitation.expiresAt < new Date()) {
       await this.prisma.organizationInvitation.update({ where: { id: invitation.id }, data: { status: 'EXPIRED' } });
@@ -222,10 +345,20 @@ export class PlatformService {
             isActive: true,
           },
         });
+      } else if (user.passwordHash) {
+        throw new ConflictException(
+          'An account with this email already exists. Sign in and accept the invitation from your account.',
+        );
       } else {
-        await tx.user.update({
+        user = await tx.user.update({
           where: { id: user.id },
-          data: { passwordHash: hashPassword(dto.password), isActive: true },
+          data: {
+            passwordHash: hashPassword(dto.password),
+            firstName: dto.firstName || user.firstName,
+            lastName: dto.lastName || user.lastName,
+            emailVerified: true,
+            isActive: true,
+          },
         });
       }
 
@@ -336,15 +469,35 @@ export class PlatformService {
   }
 
   async listPlans() {
-    return this.prisma.subscriptionPlan.findMany({ where: { isActive: true }, orderBy: { name: 'asc' } });
+    return this.prisma.subscriptionPlan.findMany({
+      orderBy: [{ tierRank: 'asc' }, { name: 'asc' }],
+      include: {
+        prices: { orderBy: [{ currency: 'asc' }, { billingInterval: 'asc' }, { version: 'desc' }] },
+        product: { select: { slug: true, name: true, isActive: true } },
+      },
+    });
+  }
+
+  async listPublicPlans() {
+    return this.prisma.subscriptionPlan.findMany({
+      where: { isActive: true, product: { slug: 'hrm', isActive: true } },
+      orderBy: [{ tierRank: 'asc' }, { name: 'asc' }],
+      include: { prices: { where: { isActive: true, amountMinor: { gt: 0 }, billingInterval: { in: ['MONTHLY', 'YEARLY'] } }, orderBy: [{ currency: 'asc' }, { billingInterval: 'asc' }] } },
+    });
   }
 
   async createPlan(user: JwtPayload, dto: any) {
     await this.assertAccess(user, 'platform.tenants.manage');
     const existing = await this.prisma.subscriptionPlan.findUnique({ where: { key: dto.key } });
     if (existing) throw new ConflictException('Subscription plan key already exists');
+    const product = dto.productId
+      ? await this.prisma.product.findFirst({ where: { id: dto.productId, isActive: true } })
+      : await this.prisma.product.findFirst({ where: { slug: 'hrm', isActive: true } });
+    if (!product) throw new BadRequestException('ACTIVE_HRM_PRODUCT_REQUIRED');
+    const entitlements = dto.entitlements === undefined ? undefined : validatePlanEntitlements(dto.entitlements);
+    if (dto.isActive) assertSellablePlan(entitlements, 0);
     const plan = await this.prisma.subscriptionPlan.create({
-      data: { key: dto.key, name: dto.name, description: dto.description, isActive: dto.isActive ?? true },
+      data: { key: dto.key, name: dto.name, description: dto.description, productId: product.id, isActive: false, tierRank: dto.tierRank ?? 0, entitlements },
     });
     await this.prisma.auditLog.create({
       data: { userId: user.sub, action: 'platform.plan.create', entityType: 'SubscriptionPlan', entityId: plan.id, newValues: { key: plan.key } as Prisma.InputJsonValue },
@@ -356,41 +509,84 @@ export class PlatformService {
     await this.assertAccess(user, 'platform.tenants.manage');
     const existing = await this.prisma.subscriptionPlan.findUnique({ where: { id } });
     if (!existing) throw new NotFoundException('Subscription plan not found');
+    const entitlements = dto.entitlements === undefined ? existing.entitlements : validatePlanEntitlements(dto.entitlements);
+    const nextActive = dto.isActive ?? existing.isActive;
+    if (nextActive) {
+      const activePriceCount = await this.prisma.planPrice.count({ where: { planId: id, isActive: true, amountMinor: { gt: 0 }, currency: 'INR', billingInterval: { in: ['MONTHLY', 'YEARLY'] } } });
+      assertSellablePlan(entitlements, activePriceCount);
+    }
     const updated = await this.prisma.subscriptionPlan.update({
       where: { id },
-      data: { name: dto.name ?? existing.name, description: dto.description ?? existing.description, isActive: dto.isActive ?? existing.isActive },
+      data: { name: dto.name ?? existing.name, description: dto.description ?? existing.description, tierRank: dto.tierRank ?? existing.tierRank, entitlements: entitlements === null ? Prisma.DbNull : entitlements, isActive: nextActive },
     });
     await this.prisma.auditLog.create({
-      data: { userId: user.sub, action: 'platform.plan.update', entityType: 'SubscriptionPlan', entityId: id, oldValues: { name: existing.name } as Prisma.InputJsonValue, newValues: { name: updated.name } as Prisma.InputJsonValue },
+      data: { userId: user.sub, action: 'platform.plan.update', entityType: 'SubscriptionPlan', entityId: id, oldValues: { name: existing.name, description: existing.description, tierRank: existing.tierRank, isActive: existing.isActive, entitlements: existing.entitlements ?? {} } as Prisma.InputJsonValue, newValues: { name: updated.name, description: updated.description, tierRank: updated.tierRank, isActive: updated.isActive, entitlements: updated.entitlements ?? {} } as Prisma.InputJsonValue },
     });
     return updated;
   }
 
   async getOrganizationSubscription(user: JwtPayload, organizationId: string) {
     await this.assertAccess(user, 'platform.tenants.view');
-    const subscription = await this.prisma.tenantSubscription.findUnique({ where: { organizationId }, include: { plan: true } });
+    const subscription = await this.prisma.tenantSubscription.findUnique({ where: { organizationId }, include: { plan: true, price: true } });
     if (!subscription) throw new NotFoundException('Subscription not found');
     return subscription;
   }
 
-  async assignSubscription(user: JwtPayload, organizationId: string, dto: any) {
+  async assignSubscription(user: JwtPayload, organizationId: string, dto: { planKey: string; priceId?: string; status?: 'TRIAL' | 'ACTIVE'; trialEndsAt?: string }) {
     await this.assertAccess(user, 'platform.tenants.manage');
-    const organization = await this.prisma.organization.findUnique({ where: { id: organizationId } });
+    const organization = await this.prisma.organization.findFirst({ where: { id: organizationId, deletedAt: null } });
     if (!organization) throw new NotFoundException('Organization not found');
-    const plan = await this.prisma.subscriptionPlan.findUnique({ where: { key: dto.planKey } });
+    const plan = await this.prisma.subscriptionPlan.findFirst({ where: { key: dto.planKey, isActive: true } });
     if (!plan) throw new NotFoundException('Subscription plan not found');
+    const status = dto.status ?? 'TRIAL';
+    const price = dto.priceId
+      ? await this.prisma.planPrice.findFirst({ where: { id: dto.priceId, planId: plan.id, isActive: true } })
+      : null;
+    if (dto.priceId && !price) throw new BadRequestException('Select an active price for the chosen plan');
+    if (status === 'ACTIVE' && !price) throw new BadRequestException('Select an active plan price before activating a subscription');
+    const trialEndsAt = dto.trialEndsAt ? new Date(dto.trialEndsAt) : null;
+    if (status === 'TRIAL' && trialEndsAt && trialEndsAt <= new Date()) {
+      throw new BadRequestException('Trial end date must be in the future');
+    }
+    if (status === 'ACTIVE' && dto.trialEndsAt) {
+      throw new BadRequestException('An active subscription cannot have a trial end date');
+    }
 
-    const subscription = await this.prisma.tenantSubscription.upsert({
-      where: { organizationId },
-      update: { planId: plan.id, status: dto.status || 'TRIAL', trialEndsAt: dto.trialEndsAt ? new Date(dto.trialEndsAt) : undefined },
-      create: { organizationId, planId: plan.id, status: dto.status || 'TRIAL', startsAt: new Date(), trialEndsAt: dto.trialEndsAt ? new Date(dto.trialEndsAt) : undefined },
+    return this.prisma.$transaction(async (tx) => {
+      const existing = await tx.tenantSubscription.findUnique({ where: { organizationId }, include: { plan: { select: { key: true } } } });
+      const subscription = await tx.tenantSubscription.upsert({
+        where: { organizationId },
+        update: {
+          planId: plan.id,
+          priceId: price?.id ?? null,
+          status,
+          trialEndsAt: status === 'TRIAL' ? trialEndsAt : null,
+          entitlements: plan.entitlements ?? Prisma.JsonNull,
+        },
+        create: {
+          organizationId,
+          planId: plan.id,
+          priceId: price?.id ?? null,
+          status,
+          startsAt: new Date(),
+          trialEndsAt: status === 'TRIAL' ? trialEndsAt : null,
+          entitlements: plan.entitlements ?? Prisma.JsonNull,
+        },
+        include: { plan: true, price: true },
+      });
+      await tx.auditLog.create({
+        data: {
+          userId: user.sub,
+          organizationId,
+          action: existing ? 'platform.subscription.change' : 'platform.subscription.assign',
+          entityType: 'TenantSubscription',
+          entityId: subscription.id,
+          oldValues: existing ? { planKey: existing.plan.key, status: existing.status, trialEndsAt: existing.trialEndsAt?.toISOString() ?? null } : undefined,
+          newValues: { planKey: plan.key, priceId: subscription.priceId, billingInterval: price?.billingInterval ?? null, status: subscription.status, trialEndsAt: subscription.trialEndsAt?.toISOString() ?? null },
+        },
+      });
+      return subscription;
     });
-
-    await this.prisma.auditLog.create({
-      data: { userId: user.sub, organizationId, action: 'platform.subscription.assign', entityType: 'TenantSubscription', entityId: subscription.id, newValues: { planKey: plan.key, status: subscription.status } as Prisma.InputJsonValue },
-    });
-
-    return subscription;
   }
 
   async updateSubscriptionStatus(user: JwtPayload, organizationId: string, status: string) {
@@ -419,38 +615,101 @@ export class PlatformService {
 
   async getOverview(user: JwtPayload) {
     await this.assertAccess(user, 'platform.tenants.view');
+    const now = new Date();
+    const expiringBefore = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000);
+    const trendFrom = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 5, 1));
     const [
       totalOrganizations,
       activeOrganizations,
       suspendedOrganizations,
-      pendingDemoRequests,
+      totalUsers,
+      totalEmployees,
       activeSubscriptions,
+      trialSubscriptions,
+      expiredSubscriptions,
+      expiringSubscriptions,
       availablePlans,
+      pendingPayments,
+      successfulPayments,
+      failedPayments,
+      verifiedRevenue,
+      planGroups,
       recentOrganizations,
-      recentDemoRequests,
+      recentSubscriptions,
+      recentPayments,
       recentActivities,
+      monthlyMetrics,
     ] = await Promise.all([
       this.prisma.organization.count(),
       this.prisma.organization.count({ where: { status: 'ACTIVE' } }),
       this.prisma.organization.count({ where: { status: 'SUSPENDED' } }),
-      this.prisma.publicDemoRequest.count({ where: { status: PublicDemoRequestStatus.NEW } }),
+      this.prisma.user.count({ where: { deletedAt: null } }),
+      this.prisma.employeeProfile.count({ where: { deletedAt: null } }),
       this.prisma.tenantSubscription.count({ where: { status: 'ACTIVE' } }),
+      this.prisma.tenantSubscription.count({ where: { status: 'TRIAL' } }),
+      this.prisma.tenantSubscription.count({ where: { status: { in: ['TRIAL', 'ACTIVE'] }, OR: [{ endsAt: { lt: now } }, { trialEndsAt: { lt: now } }] } }),
+      this.prisma.tenantSubscription.count({ where: { status: { in: ['TRIAL', 'ACTIVE'] }, OR: [{ endsAt: { gte: now, lte: expiringBefore } }, { trialEndsAt: { gte: now, lte: expiringBefore } }] } }),
       this.prisma.subscriptionPlan.count({ where: { isActive: true } }),
+      this.prisma.commercePayment.count({ where: { status: { in: ['CREATED', 'PENDING'] } } }),
+      this.prisma.commercePayment.count({ where: { status: 'SUCCEEDED', verifiedAt: { not: null }, provider: { notIn: ['sandbox', 'demo'] } } }),
+      this.prisma.commercePayment.count({ where: { status: 'FAILED' } }),
+      this.prisma.commercePayment.aggregate({ where: { status: 'SUCCEEDED', verifiedAt: { not: null }, provider: { notIn: ['sandbox', 'demo'] }, currency: 'INR' }, _sum: { amountMinor: true } }),
+      this.prisma.tenantSubscription.groupBy({ by: ['planId'], _count: { _all: true } }),
       this.prisma.organization.findMany({ orderBy: { createdAt: 'desc' }, take: 5, include: { _count: { select: { memberships: true, employeeProfiles: true } } } }),
-      this.prisma.publicDemoRequest.findMany({ orderBy: { createdAt: 'desc' }, take: 5 }),
+      this.prisma.tenantSubscription.findMany({ orderBy: { updatedAt: 'desc' }, take: 5, include: { organization: { select: { id: true, name: true } }, plan: { select: { key: true, name: true } }, price: { select: { billingInterval: true, amountMinor: true, currency: true } } } }),
+      this.prisma.commercePayment.findMany({ orderBy: { createdAt: 'desc' }, take: 5, include: { order: { select: { organizationName: true, ownerEmail: true, planSnapshot: true } } } }),
       this.prisma.auditLog.findMany({ orderBy: { createdAt: 'desc' }, take: 10 }),
+      this.prisma.$queryRaw<Array<{ month: string; organizations: number; subscriptions: number; users: number; verifiedPayments: number; revenueMinor: bigint }>>(Prisma.sql`
+        WITH months AS (
+          SELECT generate_series(date_trunc('month', ${trendFrom}::timestamptz), date_trunc('month', ${now}::timestamptz), interval '1 month') AS month
+        ), orgs AS (
+          SELECT date_trunc('month', "createdAt") AS month, COUNT(*)::int AS value FROM "Organization" WHERE "createdAt" >= ${trendFrom} GROUP BY 1
+        ), subscriptions AS (
+          SELECT date_trunc('month', "createdAt") AS month, COUNT(*)::int AS value FROM "TenantSubscription" WHERE "createdAt" >= ${trendFrom} GROUP BY 1
+        ), users AS (
+          SELECT date_trunc('month', "createdAt") AS month, COUNT(*)::int AS value FROM "User" WHERE "createdAt" >= ${trendFrom} AND "deletedAt" IS NULL GROUP BY 1
+        ), payments AS (
+          SELECT date_trunc('month', "verifiedAt") AS month, COUNT(*)::int AS value, COALESCE(SUM("amountMinor"), 0)::bigint AS amount
+          FROM "CommercePayment" WHERE "verifiedAt" >= ${trendFrom} AND "status" = 'SUCCEEDED' AND "provider" NOT IN ('sandbox', 'demo') AND "currency" = 'INR' GROUP BY 1
+        )
+        SELECT to_char(m.month, 'YYYY-MM') AS month,
+          COALESCE(o.value, 0)::int AS organizations,
+          COALESCE(s.value, 0)::int AS subscriptions,
+          COALESCE(u.value, 0)::int AS users,
+          COALESCE(p.value, 0)::int AS "verifiedPayments",
+          COALESCE(p.amount, 0)::bigint AS "revenueMinor"
+        FROM months m LEFT JOIN orgs o USING (month) LEFT JOIN subscriptions s USING (month)
+          LEFT JOIN users u USING (month) LEFT JOIN payments p USING (month)
+        ORDER BY m.month`),
     ]);
+
+    const planIds = planGroups.map((group) => group.planId);
+    const planNames = planIds.length
+      ? await this.prisma.subscriptionPlan.findMany({ where: { id: { in: planIds } }, select: { id: true, name: true, key: true } })
+      : [];
+    const planNameById = new Map(planNames.map((plan) => [plan.id, plan]));
 
     return {
       totalOrganizations,
       activeOrganizations,
       suspendedOrganizations,
-      pendingDemoRequests,
+      totalUsers,
+      totalEmployees,
       activeSubscriptions,
+      trialSubscriptions,
+      expiredSubscriptions,
+      expiringSubscriptions,
       availablePlans,
+      pendingPayments,
+      successfulPayments,
+      failedPayments,
+      verifiedRevenueMinor: verifiedRevenue._sum.amountMinor ?? 0,
+      planDistribution: planGroups.map((group) => ({ ...(planNameById.get(group.planId) ?? { key: group.planId, name: 'Unknown plan' }), count: group._count._all })),
       recentOrganizations,
-      recentDemoRequests,
+      recentSubscriptions,
+      recentPayments,
       recentActivities,
+      monthlyMetrics: monthlyMetrics.map((item) => ({ ...item, revenueMinor: Number(item.revenueMinor) })),
     };
   }
 
@@ -717,8 +976,137 @@ export class PlatformService {
     };
   }
 
-  async acceptPlatformInvitation(dto: any) {
-    this.checkPlatformInvitationRateLimit('accept:' + (dto?.token ? String(dto.token).slice(0, 8) : 'unknown'), 10);
+  async listPublicDemoRequests(user: JwtPayload, status?: string) {
+    await this.assertAccess(user, 'platform.tenants.view');
+    const search: any = {};
+    if (status) search.status = status;
+    return this.prisma.publicDemoRequest.findMany({ where: search, orderBy: { createdAt: 'desc' } });
+  }
+
+  async getPublicDemoRequest(user: JwtPayload, id: string) {
+    await this.assertAccess(user, 'platform.tenants.view');
+    const request = await this.prisma.publicDemoRequest.findUnique({ where: { id } });
+    if (!request) throw new NotFoundException('Demo request not found');
+    return request;
+  }
+
+  async updatePublicDemoRequestStatus(user: JwtPayload, id: string, status: string) {
+    await this.assertAccess(user, 'platform.tenants.manage');
+    const validStatuses: PublicDemoRequestStatus[] = ['NEW', 'REVIEWED', 'CONVERTED', 'REJECTED'];
+    if (!(validStatuses as string[]).includes(status)) throw new BadRequestException('Invalid status');
+    return this.prisma.publicDemoRequest.update({ where: { id }, data: { status: status as PublicDemoRequestStatus } });
+  }
+
+  // ---- Subscription Management ----
+  async listSubscriptions(user: JwtPayload, organizationId?: string) {
+    await this.assertAccess(user, 'platform.tenants.view');
+    const search: any = {};
+    if (organizationId) search.organizationId = organizationId;
+    return this.prisma.tenantSubscription.findMany({ where: search, include: { plan: true, organization: true }, orderBy: { startsAt: 'desc' } });
+  }
+
+  async getSubscription(user: JwtPayload, organizationId: string) {
+    await this.assertAccess(user, 'platform.tenants.view');
+    const subscription = await this.prisma.tenantSubscription.findUnique({ where: { organizationId }, include: { plan: true } });
+    if (!subscription) throw new NotFoundException('Subscription not found');
+    return subscription;
+  }
+
+  async listPlansAdmin(user: JwtPayload) {
+    await this.assertAccess(user, 'platform.plans.manage');
+    return this.prisma.subscriptionPlan.findMany({ orderBy: { key: 'asc' } });
+  }
+
+  async createPlanAdmin(user: JwtPayload, dto: { key: string; name: string; description?: string; isActive?: boolean }) {
+    await this.assertAccess(user, 'platform.plans.manage');
+    const plan = await this.prisma.subscriptionPlan.findUnique({ where: { key: dto.key } });
+    if (plan) throw new ConflictException('Plan already exists');
+    return this.prisma.subscriptionPlan.create({
+      data: { key: dto.key, name: dto.name, description: dto.description, isActive: dto.isActive ?? true },
+    });
+  }
+
+  async updatePlanAdmin(user: JwtPayload, dto: { key: string; name?: string; description?: string; isActive?: boolean }) {
+    await this.assertAccess(user, 'platform.plans.manage');
+    const plan = await this.prisma.subscriptionPlan.findUnique({ where: { key: dto.key } });
+    if (!plan) throw new NotFoundException('Plan not found');
+    return this.prisma.subscriptionPlan.update({ where: { key: dto.key }, data: { name: dto.name, description: dto.description, isActive: dto.isActive } });
+  }
+
+  // ---- Employee Usage Overview ----
+  async listOrganizationEmployees(user: JwtPayload, organizationId: string, status?: string) {
+    await this.assertAccess(user, 'platform.tenants.view');
+    const where: any = { organizationId };
+    if (status) where.employmentStatus = status;
+    return this.prisma.employeeProfile.findMany({ where, include: { user: true }, orderBy: { createdAt: 'desc' } });
+  }
+
+  async getOrganizationUsage(user: JwtPayload, organizationId: string) {
+    await this.assertAccess(user, 'platform.tenants.view');
+
+    const [employeeCount, subscription] = await Promise.all([
+      this.prisma.employeeProfile.count({ where: { organizationId } }),
+      this.prisma.tenantSubscription.findUnique({
+        where: { organizationId },
+        include: { plan: true },
+      }),
+    ]);
+
+    if (!subscription) {
+      return {
+        employeeCount,
+        planKey: null,
+        planName: null,
+        employeeLimit: null,
+        isWithinLimit: false,
+        trialDaysRemaining: null,
+        isActive: false,
+      };
+    }
+
+    const entitlement = await this.planEntitlementService.getPlanEntitlement(subscription.plan.key);
+    const limit = entitlement?.employeeLimit ?? null;
+    const isWithinLimit = !!entitlement && entitlement.isActive &&
+      (limit === null || employeeCount <= limit);
+
+    const trialDaysRemaining =
+      subscription.status === SubscriptionStatus.TRIAL && subscription.trialEndsAt
+        ? Math.max(0, Math.ceil(
+            (subscription.trialEndsAt.getTime() - Date.now()) / (1000 * 60 * 60 * 24),
+          ))
+        : null;
+
+    return {
+      employeeCount,
+      planKey: subscription.plan.key,
+      planName: subscription.plan.name,
+      employeeLimit: limit,
+      isWithinLimit,
+      trialDaysRemaining,
+      isActive: subscription.status === SubscriptionStatus.ACTIVE,
+    };
+  }
+
+  // ---- Global Settings ----
+  async getGlobalSettings(user: JwtPayload) {
+    await this.assertAccess(user, 'platform.settings.view');
+    // Return default settings - in production, these would be stored in a settings table
+    return {
+      companyName: 'MYR HRM',
+      supportEmail: 'support@myhrm.com',
+      maintenanceMode: false,
+      logoUrl: null,
+    };
+  }
+
+  async updateGlobalSettings(user: JwtPayload, dto: { companyName?: string; supportEmail?: string; maintenanceMode?: boolean; logoUrl?: string }) {
+    await this.assertAccess(user, 'platform.settings.manage');
+    // In production, update a settings table
+    return this.getGlobalSettings(user);
+  }
+
+  async acceptPlatformInvitation(dto: { token: string; password: string; confirmPassword: string; firstName?: string; lastName?: string }) {
+    this.checkPlatformInvitationRateLimit('accept:' + (dto.token ? String(dto.token).slice(0, 8) : 'unknown'), 10);
     if (dto.password !== dto.confirmPassword) throw new BadRequestException('Passwords do not match');
 
     const tokenHash = sha256(dto.token);
@@ -771,5 +1159,5 @@ export class PlatformService {
 
     return { id: result.id, email: result.email };
   }
-
 }
+

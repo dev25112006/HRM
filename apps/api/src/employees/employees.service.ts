@@ -1,19 +1,100 @@
-import { Injectable, NotFoundException, BadRequestException, ForbiddenException } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException, ConflictException, ForbiddenException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { Prisma } from '@prisma/client';
 import { CreateEmployeeDto } from './dto/create-employee.dto';
 import { UpdateEmployeeDto } from './dto/update-employee.dto';
 import { UpdateStatusDto } from './dto/update-status.dto';
+import { UpdateOwnProfileDto } from './dto/update-own-profile.dto';
 import { QueryEmployeesDto } from './dto/query-employees.dto';
 import { JwtPayload } from '../auth/crypto';
+import { plainToInstance } from 'class-transformer';
+import { validate } from 'class-validator';
+import { parseEmployeeCsv } from './csv-import';
+import { UploadedFile } from '../common/uploaded-file';
+import { PlanEntitlementService } from '../services/plan-entitlement.service';
+import { randomToken, sha256 } from '../auth/crypto';
 
 @Injectable()
 export class EmployeesService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly planEntitlements: PlanEntitlementService,
+  ) {}
 
   private getOrgId(user: JwtPayload): string {
     if (!user.orgId) throw new ForbiddenException('No organization context');
     return user.orgId;
+  }
+
+  async importCsv(user: JwtPayload, file?: UploadedFile) {
+    if (!file?.buffer?.length || file.size > 5 * 1024 * 1024) throw new BadRequestException('Upload a CSV file no larger than 5 MB');
+    if (!file.originalname.toLowerCase().endsWith('.csv') || !['text/csv', 'application/vnd.ms-excel', 'application/csv', 'text/plain'].includes(file.mimetype)) throw new BadRequestException('Upload a .csv file');
+    const input = file.buffer.toString('utf8');
+    if (input.includes('\u0000')) throw new BadRequestException('CSV contains invalid binary data');
+    const rows = parseEmployeeCsv(input);
+    const seenEmails = new Set<string>();
+    const results: { row: number; email?: string; status: 'created' | 'duplicate' | 'failed'; reason?: string; employeeId?: string; activationPath?: string }[] = [];
+    for (let index = 0; index < rows.length; index += 1) {
+      const raw = rows[index]!;
+      const row = Object.fromEntries(Object.entries(raw).map(([key, value]) => [key, value.trim()])) as Record<string, string>;
+      row.workEmail = (row.workEmail ?? '').toLowerCase();
+      if (row.personalEmail) row.personalEmail = row.personalEmail.toLowerCase();
+      const invalidDate = ['hireDate', 'dateOfBirth'].find((key) => row[key] && !this.isCalendarDate(row[key]!));
+      if (invalidDate) {
+        results.push({ row: index + 2, email: row.workEmail, status: 'failed', reason: `${invalidDate} must use a valid YYYY-MM-DD date` });
+        continue;
+      }
+      if (row.phone) {
+        const digits = row.phone.replace(/\D/g, '');
+        if (!/^\+?[\d\s().-]+$/.test(row.phone) || digits.length < 7 || digits.length > 15) {
+          results.push({ row: index + 2, email: row.workEmail, status: 'failed', reason: 'phone must contain 7 to 15 digits and use a supported phone format' });
+          continue;
+        }
+        row.phone = `${row.phone.startsWith('+') ? '+' : ''}${digits}`;
+      }
+      const emailKey = row.workEmail?.toLowerCase();
+      if (emailKey && seenEmails.has(emailKey)) {
+        results.push({ row: index + 2, email: row.workEmail, status: 'duplicate', reason: 'Duplicate work email in this file' });
+        continue;
+      }
+      if (emailKey) seenEmails.add(emailKey);
+      const required = new Set(['firstName', 'lastName', 'workEmail', 'hireDate', 'employmentType']);
+      const dtoInput = Object.fromEntries(Object.entries(row).filter(([key, value]) => required.has(key) || value !== ''));
+      const dto = plainToInstance(CreateEmployeeDto, dtoInput);
+      const validationErrors = await validate(dto, { whitelist: true, forbidNonWhitelisted: true });
+      if (validationErrors.length) {
+        const messages = validationErrors.flatMap((item) => Object.values(item.constraints ?? {}));
+        results.push({ row: index + 2, email: row.workEmail, status: 'failed', reason: messages.join('; ') || 'Invalid row' });
+        continue;
+      }
+      const orgId = this.getOrgId(user);
+      const existingUser = await this.prisma.user.findFirst({ where: { email: { equals: dto.workEmail, mode: 'insensitive' } }, select: { id: true } });
+      if (existingUser) {
+        results.push({ row: index + 2, email: row.workEmail, status: 'duplicate', reason: 'Work email is already in use' });
+        continue;
+      }
+      try {
+        const created = await this.create(user, dto);
+        results.push({ row: index + 2, email: row.workEmail, status: 'created', employeeId: created.employeeId, activationPath: created.invitation.activationPath });
+      } catch (error) {
+        const cause = error as { response?: { message?: string | string[] }; message?: string };
+        const reason = cause.response?.message ?? cause.message ?? 'Import failed';
+        const text = Array.isArray(reason) ? reason.join('; ') : reason;
+        results.push({ row: index + 2, email: row.workEmail, status: /already in use|already exists/i.test(text) ? 'duplicate' : 'failed', reason: text });
+      }
+    }
+    const created = results.filter((row) => row.status === 'created').length;
+    const duplicate = results.filter((row) => row.status === 'duplicate').length;
+    const failed = results.filter((row) => row.status === 'failed').length;
+    await this.prisma.auditLog.create({ data: { userId: user.sub, organizationId: this.getOrgId(user), action: 'employee.csv_import', entityType: 'EmployeeImport', entityId: 'batch', newValues: { rows: rows.length, created, duplicate, failed } } });
+    return { total: rows.length, created, duplicate, failed, invitations: 'manual_links_included', results };
+  }
+
+  private isCalendarDate(value: string): boolean {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+    const [year, month, day] = value.split('-').map(Number) as [number, number, number];
+    const date = new Date(Date.UTC(year, month - 1, day));
+    return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
   }
 
   private async validateRelations(
@@ -43,10 +124,52 @@ export class EmployeesService {
       if (currentEmployeeId && data.managerId === currentEmployeeId) {
         throw new BadRequestException('Employee cannot be their own manager');
       }
-      const mgr = await client.employeeProfile.findFirst({ where: { id: data.managerId, organizationId: orgId, deletedAt: null } });
-      if (!mgr) throw new BadRequestException('Manager not found in organization');
+      const mgr = await client.employeeProfile.findFirst({ where: { id: data.managerId, organizationId: orgId, deletedAt: null, employmentStatus: 'ACTIVE' } });
+      if (!mgr) throw new BadRequestException('Active reporting manager not found in organization');
     }
   }
+
+  private async lockEmployeeForHistoryChange(
+    tx: Prisma.TransactionClient,
+    orgId: string,
+    employeeId: string,
+  ) {
+    const employees = await tx.$queryRaw<{ id: string }[]>`
+      SELECT "id"
+      FROM "EmployeeProfile"
+      WHERE "id" = ${employeeId}
+        AND "organizationId" = ${orgId}
+        AND "deletedAt" IS NULL
+      FOR UPDATE
+    `;
+    if (employees.length === 0) throw new NotFoundException('Employee not found');
+  }
+
+  private async getNextHistoryEffectiveFrom(
+    tx: Prisma.TransactionClient,
+    previousRecord: { effectiveFrom: Date } | null,
+  ): Promise<Date> {
+    const [databaseClock] = await tx.$queryRaw<{ now: Date }[]>`
+      SELECT clock_timestamp() AS "now"
+    `;
+    const now = databaseClock?.now;
+    if (!(now instanceof Date) || Number.isNaN(now.getTime())) {
+      throw new Error('Unable to determine employment history effective date');
+    }
+
+    if (!previousRecord) return now;
+    const previousEffectiveFrom = previousRecord.effectiveFrom.getTime();
+    const currentTime = now.getTime();
+    if (previousEffectiveFrom > currentTime) {
+      throw new ConflictException(
+        'Cannot record an employment change because the current employment history is future-dated',
+      );
+    }
+
+    // EmploymentRecord timestamps have millisecond precision in PostgreSQL.
+    return new Date(Math.max(currentTime, previousEffectiveFrom + 1));
+  }
+
   async findAll(user: JwtPayload, query: QueryEmployeesDto) {
     const orgId = this.getOrgId(user);
     const page = query.page ?? 1;
@@ -58,6 +181,7 @@ export class EmployeesService {
       deletedAt: null,
     };
 
+    if (user.role === 'employee') where.userId = user.sub;
     if (query.status) where.employmentStatus = query.status;
     if (query.departmentId) where.departmentId = query.departmentId;
     if (query.branchId) where.branchId = query.branchId;
@@ -101,10 +225,63 @@ export class EmployeesService {
     };
   }
 
+  async findMe(user: JwtPayload) {
+    const orgId = this.getOrgId(user);
+    const employee = await this.prisma.employeeProfile.findFirst({
+      where: { userId: user.sub, organizationId: orgId, deletedAt: null },
+      select: {
+        id: true, employeeId: true, hireDate: true, employmentType: true,
+        employmentStatus: true, dateOfBirth: true, gender: true, nationality: true,
+        department: { select: { id: true, name: true } },
+        designation: { select: { id: true, name: true } },
+        branch: { select: { id: true, name: true, city: true } },
+        manager: { select: { employeeId: true, user: { select: { firstName: true, lastName: true } } } },
+        user: { select: { id: true, firstName: true, lastName: true, email: true, phone: true, avatarUrl: true } },
+      },
+    });
+    if (!employee) throw new NotFoundException('Your employee profile was not found');
+    return employee;
+  }
+
+  async updateMe(user: JwtPayload, dto: UpdateOwnProfileDto) {
+    const orgId = this.getOrgId(user);
+    await this.prisma.$transaction(async (tx) => {
+      const employee = await tx.employeeProfile.findFirst({
+        where: { userId: user.sub, organizationId: orgId, deletedAt: null },
+        select: { id: true, userId: true, dateOfBirth: true, gender: true, nationality: true },
+      });
+      if (!employee) throw new NotFoundException('Your employee profile was not found');
+      const userData: Prisma.UserUpdateInput = {
+        firstName: dto.firstName,
+        lastName: dto.lastName,
+        phone: dto.phone,
+        avatarUrl: dto.profilePhoto,
+      };
+      if (dto.firstName !== undefined || dto.lastName !== undefined || dto.phone !== undefined || dto.profilePhoto !== undefined) {
+        await tx.user.update({ where: { id: employee.userId }, data: userData });
+      }
+      const profileData: Prisma.EmployeeProfileUpdateInput = {
+        dateOfBirth: dto.dateOfBirth === undefined ? undefined : dto.dateOfBirth === null ? null : new Date(dto.dateOfBirth),
+        gender: dto.gender,
+        nationality: dto.nationality,
+      };
+      if (dto.dateOfBirth !== undefined || dto.gender !== undefined || dto.nationality !== undefined) {
+        await tx.employeeProfile.update({ where: { id: employee.id }, data: profileData });
+      }
+      await tx.auditLog.create({ data: { userId: user.sub, organizationId: orgId, action: 'employee.self_profile.update', entityType: 'EmployeeProfile', entityId: employee.id, newValues: { changedFields: Object.keys(dto) } } });
+    });
+    return this.findMe(user);
+  }
+
   async findOne(user: JwtPayload, id: string) {
     const orgId = this.getOrgId(user);
     const employee = await this.prisma.employeeProfile.findFirst({
-      where: { id, organizationId: orgId, deletedAt: null },
+      where: {
+        id,
+        organizationId: orgId,
+        deletedAt: null,
+        ...(user.role === 'employee' ? { userId: user.sub } : {}),
+      },
       include: {
         user: { select: { id: true, firstName: true, lastName: true, email: true, phone: true, avatarUrl: true } },
         department: { select: { id: true, name: true } },
@@ -121,12 +298,14 @@ export class EmployeesService {
     const orgId = this.getOrgId(user);
     const thirtyDaysAgo = new Date();
     thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
+    const employeeScope =
+      user.role === 'employee' ? { userId: user.sub } : {};
 
     const [total, active, onLeave, newJoiners] = await this.prisma.$transaction([
-      this.prisma.employeeProfile.count({ where: { organizationId: orgId, deletedAt: null } }),
-      this.prisma.employeeProfile.count({ where: { organizationId: orgId, deletedAt: null, employmentStatus: 'ACTIVE' } }),
-      this.prisma.employeeProfile.count({ where: { organizationId: orgId, deletedAt: null, employmentStatus: 'LEAVE_WITHOUT_PAY' } }),
-      this.prisma.employeeProfile.count({ where: { organizationId: orgId, deletedAt: null, hireDate: { gte: thirtyDaysAgo } } }),
+      this.prisma.employeeProfile.count({ where: { organizationId: orgId, deletedAt: null, ...employeeScope } }),
+      this.prisma.employeeProfile.count({ where: { organizationId: orgId, deletedAt: null, employmentStatus: 'ACTIVE', ...employeeScope } }),
+      this.prisma.employeeProfile.count({ where: { organizationId: orgId, deletedAt: null, employmentStatus: 'LEAVE_WITHOUT_PAY', ...employeeScope } }),
+      this.prisma.employeeProfile.count({ where: { organizationId: orgId, deletedAt: null, hireDate: { gte: thirtyDaysAgo }, ...employeeScope } }),
     ]);
 
     return { total, active, onLeave, newJoiners };
@@ -134,8 +313,15 @@ export class EmployeesService {
 
   async create(user: JwtPayload, dto: CreateEmployeeDto) {
     const orgId = this.getOrgId(user);
+    const email = dto.workEmail.trim().toLowerCase();
 
-    return this.prisma.$transaction(async (tx) => {
+    try {
+      return await this.prisma.$transaction(async (tx) => {
+      // Serialize employee creation per organization so concurrent requests
+      // cannot both pass a quota check at the same time.
+      await tx.$queryRaw`SELECT "id" FROM "Organization" WHERE "id" = ${orgId} FOR UPDATE`;
+      const currentEmployeeCount = await tx.employeeProfile.count({ where: { organizationId: orgId, deletedAt: null } });
+      await this.planEntitlements.enforceEmployeeLimit(tx, orgId, currentEmployeeCount + 1);
       await this.validateRelations(tx, orgId, {
         branchId: dto.branchId,
         departmentId: dto.departmentId,
@@ -143,23 +329,39 @@ export class EmployeesService {
         managerId: dto.managerId,
       });
 
-      const employeeId = dto.employeeId?.trim() || (await this.generateEmployeeId(orgId, tx));
+      // Employee IDs are always assigned by the server while holding the
+      // organization row lock, so parallel creates cannot claim the same code.
+      const employeeId = await this.generateEmployeeId(orgId, tx);
 
       const existing = await tx.employeeProfile.findFirst({
         where: { organizationId: orgId, employeeId },
       });
       if (existing) throw new BadRequestException('Employee ID already exists');
 
-      const existingUser = await tx.user.findUnique({ where: { email: dto.workEmail } });
+      const existingUser = await tx.user.findFirst({ where: { email: { equals: email, mode: 'insensitive' } }, select: { id: true } });
       if (existingUser) throw new BadRequestException('Email already in use');
+
+      const employeeRole = await tx.role.findFirst({ where: { organizationId: orgId, key: 'employee', scope: 'ORGANIZATION' } });
+      if (!employeeRole) throw new ConflictException('The employee role is not configured for this organization');
+      const rawActivationToken = randomToken();
 
       const createdUser = await tx.user.create({
         data: {
-          email: dto.workEmail,
+          email,
           firstName: dto.firstName,
           lastName: dto.lastName,
           phone: dto.phone,
+          isActive: false,
+          emailVerified: false,
         },
+      });
+
+      await tx.organizationMembership.create({
+        data: { userId: createdUser.id, organizationId: orgId, roleId: employeeRole.id, isActive: true, invitedById: user.sub, invitedAt: new Date() },
+      });
+      const invitation = await tx.organizationInvitation.create({
+        data: { organizationId: orgId, email, roleId: employeeRole.id, tokenHash: sha256(rawActivationToken), expiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000), invitedById: user.sub, status: 'PENDING' },
+        select: { id: true, expiresAt: true },
       });
 
       const profile = await tx.employeeProfile.create({
@@ -201,18 +403,36 @@ export class EmployeesService {
         },
       });
 
-      return profile;
-    });
+      await tx.auditLog.create({ data: { userId: user.sub, organizationId: orgId, action: 'employee.create', entityType: 'EmployeeProfile', entityId: profile.id, newValues: { employeeId, email, status: 'invitation_pending' } } });
+
+        return { ...profile, invitation: { id: invitation.id, status: 'PENDING', expiresAt: invitation.expiresAt, activationPath: `/activate?token=${rawActivationToken}`, delivery: 'MANUAL_LINK' } };
+      });
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+        const target = Array.isArray(error.meta?.target) ? error.meta.target.join(',') : String(error.meta?.target ?? '');
+        if (/email/i.test(target)) throw new ConflictException('Email already in use');
+        if (/employeeId/i.test(target)) throw new ConflictException('Employee ID already exists');
+        throw new ConflictException('Employee record conflicts with an existing value');
+      }
+      throw error;
+    }
   }
 
   private async generateEmployeeId(orgId: string, client: PrismaService | Prisma.TransactionClient = this.prisma): Promise<string> {
     const count = await client.employeeProfile.count({ where: { organizationId: orgId } });
-    return `EMP-${String(count + 1).padStart(4, '0')}`;
+    let sequence = count + 1;
+    while (true) {
+      const candidate = `EMP-${String(sequence).padStart(4, '0')}`;
+      const existing = await client.employeeProfile.findFirst({ where: { organizationId: orgId, employeeId: candidate }, select: { id: true } });
+      if (!existing) return candidate;
+      sequence += 1;
+    }
   }
 
   async update(user: JwtPayload, id: string, dto: UpdateEmployeeDto) {
     const orgId = this.getOrgId(user);
     return this.prisma.$transaction(async (tx) => {
+      await this.lockEmployeeForHistoryChange(tx, orgId, id);
       const existing = await tx.employeeProfile.findFirst({
         where: { id, organizationId: orgId, deletedAt: null },
         include: { user: true },
@@ -240,6 +460,17 @@ export class EmployeesService {
         (dto.employmentType !== undefined && dto.employmentType !== existing.employmentType) ||
         (dto.employmentStatus !== undefined && dto.employmentStatus !== existing.employmentStatus);
 
+      let previousRecord: { id: string; effectiveFrom: Date } | null = null;
+      let effectiveFrom: Date | undefined;
+      if (historyChanged) {
+        previousRecord = await tx.employmentRecord.findFirst({
+          where: { employeeProfileId: id, organizationId: orgId, effectiveTo: null },
+          orderBy: [{ effectiveFrom: 'desc' }, { createdAt: 'desc' }],
+          select: { id: true, effectiveFrom: true },
+        });
+        effectiveFrom = await this.getNextHistoryEffectiveFrom(tx, previousRecord);
+      }
+
       const userData: { firstName?: string; lastName?: string; email?: string; phone?: string | null } = {};
       if (dto.firstName !== undefined) userData.firstName = dto.firstName;
       if (dto.lastName !== undefined) userData.lastName = dto.lastName;
@@ -247,23 +478,13 @@ export class EmployeesService {
       if (dto.phone !== undefined) userData.phone = dto.phone;
 
       if (Object.keys(userData).length > 0) {
-        await tx.user.update({ where: { id: existing.userId }, data: userData });
-      }
-
-      const effectiveFrom = dto.hireDate ? new Date(dto.hireDate) : new Date();
-
-      let previousRecord: any = null;
-      if (historyChanged) {
-        previousRecord = await tx.employmentRecord.findFirst({
-          where: { employeeProfileId: id, organizationId: orgId, effectiveTo: null },
-          orderBy: [{ effectiveFrom: 'desc' }, { createdAt: 'desc' }],
+        const membershipCount = await tx.organizationMembership.count({
+          where: { userId: existing.userId },
         });
-
-        if (previousRecord && effectiveFrom <= previousRecord.effectiveFrom) {
-          throw new BadRequestException(
-            'Employment history effective date must be later than the previous record effective date',
-          );
+        if (membershipCount > 1) {
+          throw new ForbiddenException('Cannot update shared account identity from an organization profile');
         }
+        await tx.user.update({ where: { id: existing.userId }, data: userData });
       }
 
       const profile = await tx.employeeProfile.update({
@@ -290,6 +511,9 @@ export class EmployeesService {
       });
 
       if (historyChanged) {
+        if (!effectiveFrom) {
+          throw new Error('Employment history effective date was not generated');
+        }
         if (previousRecord) {
           await tx.employmentRecord.update({
             where: { id: previousRecord.id },
@@ -319,15 +543,25 @@ export class EmployeesService {
 
   async updateStatus(user: JwtPayload, id: string, dto: UpdateStatusDto) {
     const orgId = this.getOrgId(user);
-    const existing = await this.prisma.employeeProfile.findFirst({
-      where: { id, organizationId: orgId, deletedAt: null },
-    });
-    if (!existing) throw new NotFoundException('Employee not found');
+    return this.prisma.$transaction(async (tx) => {
+      await this.lockEmployeeForHistoryChange(tx, orgId, id);
+      const existing = await tx.employeeProfile.findFirst({
+        where: { id, organizationId: orgId, deletedAt: null },
+      });
+      if (!existing) throw new NotFoundException('Employee not found');
 
-    const statusChanged = dto.status !== existing.employmentStatus;
-    const effectiveFrom = new Date();
+      const statusChanged = dto.status !== existing.employmentStatus;
+      let previousRecord: { id: string; effectiveFrom: Date } | null = null;
+      let effectiveFrom: Date | undefined;
+      if (statusChanged) {
+        previousRecord = await tx.employmentRecord.findFirst({
+          where: { employeeProfileId: id, organizationId: orgId, effectiveTo: null },
+          orderBy: [{ effectiveFrom: 'desc' }, { createdAt: 'desc' }],
+          select: { id: true, effectiveFrom: true },
+        });
+        effectiveFrom = await this.getNextHistoryEffectiveFrom(tx, previousRecord);
+      }
 
-    const updated = await this.prisma.$transaction(async (tx) => {
       const profile = await tx.employeeProfile.update({
         where: { id },
         data: { employmentStatus: dto.status },
@@ -340,17 +574,9 @@ export class EmployeesService {
       });
 
       if (statusChanged) {
-        const previousRecord = await tx.employmentRecord.findFirst({
-          where: { employeeProfileId: id, organizationId: orgId, effectiveTo: null },
-          orderBy: [{ effectiveFrom: 'desc' }, { createdAt: 'desc' }],
-        });
-
-        if (previousRecord && effectiveFrom <= previousRecord.effectiveFrom) {
-          throw new BadRequestException(
-            'Employment history effective date must be later than the previous record effective date',
-          );
+        if (!effectiveFrom) {
+          throw new Error('Employment history effective date was not generated');
         }
-
         if (previousRecord) {
           await tx.employmentRecord.update({
             where: { id: previousRecord.id },
@@ -376,8 +602,6 @@ export class EmployeesService {
 
       return profile;
     });
-
-    return updated;
   }
 
   async listDepartments(user: JwtPayload) {
@@ -407,4 +631,3 @@ export class EmployeesService {
     });
   }
 }
-

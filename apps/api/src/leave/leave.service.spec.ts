@@ -1,14 +1,16 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { LeaveService } from './leave.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { ForbiddenException, NotFoundException } from '@nestjs/common';
 import { LeaveHalfDayPeriod, LeaveTransactionType, LeaveStatus, LeaveApprovalStatus } from '@prisma/client';
 
 describe('LeaveService', () => {
   let service: LeaveService;
   let prisma: any;
 
-  const user: any = { sub: 'user-1', email: 'admin@example.com', orgId: 'org-1', role: 'admin', permissions: [] };
+  const user: any = { sub: 'user-1', email: 'employee@example.com', orgId: 'org-1', role: 'employee', permissions: [] };
   const employee: any = { id: 'emp-1', organizationId: 'org-1', userId: 'user-1', employeeId: 'E001', user: { id: 'user-1', timeZone: 'UTC', firstName: 'Jane', lastName: 'Doe', email: 'jane@example.com' } };
+  const otherEmployee: any = { id: 'emp-2', organizationId: 'org-1', userId: 'user-2', employeeId: 'E002', user: { id: 'user-2', timeZone: 'UTC', firstName: 'John', lastName: 'Smith', email: 'john@example.com' } };
   const leaveType: any = { id: 'lt-1', organizationId: 'org-1', code: 'AL', name: 'Annual Leave', paid: true, annualEntitlementDays: 20, carryForwardDays: 5, maxConsecutiveDays: null, advanceNoticeDays: 0, requiresDocument: false, isActive: true, deletedAt: null };
 
   beforeEach(async () => {
@@ -16,12 +18,14 @@ describe('LeaveService', () => {
       $transaction: jest.fn(async (arg: any) => (typeof arg === 'function' ? arg(prisma) : Promise.all(arg))),
       auditLog: { create: jest.fn().mockResolvedValue({}) },
       employeeProfile: {
-        findFirst: jest.fn(async ({ where }: any) =>
-          (where?.id === 'emp-1' || where?.userId === 'user-1') ? employee : null,
-        ),
+        findFirst: jest.fn(async ({ where }: any) => {
+          if (where?.id === 'emp-1' || where?.userId === 'user-1') return employee;
+          if (where?.id === 'emp-2' || where?.userId === 'user-2') return otherEmployee;
+          return null;
+        }),
         findUnique: jest.fn().mockResolvedValue({ manager: { userId: 'mgr-1' } }),
       },
-      leaveType: { findFirst: jest.fn().mockResolvedValue(null), create: jest.fn(), update: jest.fn(), count: jest.fn().mockResolvedValue(0) },
+      leaveType: { findFirst: jest.fn().mockResolvedValue(null), findMany: jest.fn().mockResolvedValue([]), create: jest.fn(), update: jest.fn(), count: jest.fn().mockResolvedValue(0) },
       leaveBalance: { findFirst: jest.fn(), findMany: jest.fn(), count: jest.fn().mockResolvedValue(0), updateMany: jest.fn().mockResolvedValue({ count: 1 }), update: jest.fn().mockResolvedValue({}) },
       leaveBalanceLedger: { create: jest.fn().mockResolvedValue({}) },
       leaveApplication: { findFirst: jest.fn(), findMany: jest.fn(), count: jest.fn().mockResolvedValue(0), create: jest.fn().mockResolvedValue({ id: 'app-1' }), update: jest.fn().mockResolvedValue({ id: 'app-1' }), updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
@@ -36,10 +40,24 @@ describe('LeaveService', () => {
   });
 
   // ---- Leave types ----
+  it('keeps inactive leave types hidden from employees even if they request them', async () => {
+    await service.listLeaveTypes(user, { activeOnly: false, includeInactive: true } as any);
+    expect(prisma.leaveType.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { organizationId: 'org-1', deletedAt: null, isActive: true },
+    }));
+  });
+
+  it('allows a leave type manager to inspect inactive types', async () => {
+    await service.listLeaveTypes({ ...user, permissions: ['leave.manage.types'] }, { includeInactive: true } as any);
+    expect(prisma.leaveType.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { organizationId: 'org-1', deletedAt: null },
+    }));
+  });
+
   it('creates a leave type and records an audit log', async () => {
     prisma.leaveType.create.mockResolvedValue({ id: 'lt-1', ...leaveType });
-    await service.createLeaveType(user, { code: 'AL', name: 'Annual Leave' } as any);
-    expect(prisma.leaveType.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ code: 'AL', name: 'Annual Leave', organizationId: 'org-1' }) }));
+    await service.createLeaveType(user, { code: 'al', name: ' Annual Leave ', paid: true, annualEntitlementDays: 20 } as any);
+    expect(prisma.leaveType.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ code: 'AL', name: 'Annual Leave', paid: true, annualEntitlementDays: 20, organizationId: 'org-1' }) }));
     expect(prisma.auditLog.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ action: 'leave.type.create' }) }));
   });
 
@@ -87,6 +105,44 @@ describe('LeaveService', () => {
     expect(prisma.auditLog.create).toHaveBeenCalledWith(expect.objectContaining({
       data: expect.objectContaining({ action: 'leave.application.create' }),
     }));
+  });
+
+  it('creates an application for an explicitly identified self profile', async () => {
+    prisma.leaveType.findFirst.mockResolvedValue(leaveType);
+    prisma.leaveBalance.findFirst.mockResolvedValue({ id: 'bal-1', availableDays: 10, pendingDays: 0 });
+    await service.createApplication(user, {
+      employeeId: 'emp-1',
+      leaveTypeId: 'lt-1',
+      startDate: '2024-06-10',
+      endDate: '2024-06-10',
+      reason: 'vacation',
+    } as any);
+    expect(prisma.leaveApplication.create).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ employeeProfileId: 'emp-1' }) }),
+    );
+  });
+
+  it('rejects an application that overlaps a pending or approved request', async () => {
+    prisma.leaveType.findFirst.mockResolvedValue(leaveType);
+    prisma.leaveApplication.findFirst.mockResolvedValue({ id: 'existing-app' });
+    await expect(service.createApplication(user, {
+      leaveTypeId: 'lt-1', startDate: '2024-06-10', endDate: '2024-06-12', reason: 'vacation',
+    } as any)).rejects.toThrow('overlaps an existing pending or approved leave application');
+    expect(prisma.leaveApplication.create).not.toHaveBeenCalled();
+  });
+
+  it('denies application creation for another employee without an appropriate permission', async () => {
+    const approver = { ...user, permissions: ['leave.approve'] };
+    await expect(
+      service.createApplication(approver, {
+        employeeId: 'emp-2',
+        leaveTypeId: 'lt-1',
+        startDate: '2024-06-10',
+        endDate: '2024-06-10',
+        reason: 'vacation',
+      } as any),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+    expect(prisma.leaveApplication.create).not.toHaveBeenCalled();
   });
 
   it('rejects an end date before the start date', async () => {
@@ -137,6 +193,60 @@ describe('LeaveService', () => {
     await expect(
       service.createApplication(user, { employeeId: 'other-emp', leaveTypeId: 'lt-1', startDate: '2024-06-10', endDate: '2024-06-10', reason: 'vacation' } as any),
     ).rejects.toThrow('Employee not found');
+    expect(prisma.employeeProfile.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 'other-emp', organizationId: 'org-1', deletedAt: null } }),
+    );
+  });
+
+  it('scopes employee application lists to self', async () => {
+    await service.listApplications(user, { page: 1, pageSize: 20 } as any);
+    expect(prisma.leaveApplication.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { organizationId: 'org-1', employeeProfileId: 'emp-1' },
+      }),
+    );
+    await expect(
+      service.listApplications(user, { employeeId: 'emp-2', page: 1, pageSize: 20 } as any),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+  });
+
+  it('keeps application lists organization-wide for leave.approve', async () => {
+    const approver = { ...user, permissions: ['leave.approve'] };
+    await service.listApplications(approver, { page: 1, pageSize: 20 } as any);
+    expect(prisma.leaveApplication.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { organizationId: 'org-1' } }),
+    );
+    await service.listApplications(approver, { employeeId: 'emp-2', page: 1, pageSize: 20 } as any);
+    expect(prisma.leaveApplication.findMany).toHaveBeenLastCalledWith(
+      expect.objectContaining({ where: { organizationId: 'org-1', employeeProfileId: 'emp-2' } }),
+    );
+  });
+
+  it('allows employees to read only their own application details', async () => {
+    prisma.leaveApplication.findFirst.mockResolvedValue({
+      id: 'app-1',
+      organizationId: 'org-1',
+    });
+    await expect(service.getApplication(user, 'app-1')).resolves.toMatchObject({ id: 'app-1' });
+    expect(prisma.leaveApplication.findFirst).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        where: { id: 'app-1', organizationId: 'org-1', employeeProfile: { userId: 'user-1' } },
+      }),
+    );
+    prisma.leaveApplication.findFirst.mockResolvedValue(null);
+    await expect(service.getApplication(user, 'app-2')).rejects.toBeInstanceOf(NotFoundException);
+  });
+
+  it('allows leave.approve to read another employee application', async () => {
+    const approver = { ...user, permissions: ['leave.approve'] };
+    prisma.leaveApplication.findFirst.mockResolvedValue({
+      id: 'app-2',
+      organizationId: 'org-1',
+    });
+    await expect(service.getApplication(approver, 'app-2')).resolves.toMatchObject({ id: 'app-2' });
+    expect(prisma.leaveApplication.findFirst).toHaveBeenLastCalledWith(
+      expect.objectContaining({ where: { id: 'app-2', organizationId: 'org-1' } }),
+    );
   });
 
   it('throws a conflict on concurrent balance modification', async () => {
@@ -154,6 +264,34 @@ describe('LeaveService', () => {
     await expect(
       service.adjustBalance(user, { employeeId: 'other-emp', leaveTypeId: 'lt-1', amount: 5, reason: 'manual' } as any),
     ).rejects.toThrow('Employee not found');
+  });
+
+  it('scopes employee balance reads to self', async () => {
+    await service.listBalances(user, { page: 1, pageSize: 20 } as any);
+    expect(prisma.leaveBalance.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { organizationId: 'org-1', employeeProfileId: 'emp-1' },
+      }),
+    );
+    await service.getEmployeeBalances(user, 'emp-1');
+    expect(prisma.leaveBalance.findMany).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        where: { organizationId: 'org-1', employeeProfileId: 'emp-1' },
+      }),
+    );
+    await expect(service.getEmployeeBalances(user, 'emp-2')).rejects.toBeInstanceOf(ForbiddenException);
+  });
+
+  it('keeps balance reads organization-wide for leave.manage.balances', async () => {
+    const balanceManager = { ...user, permissions: ['leave.manage.balances'] };
+    await service.listBalances(balanceManager, { page: 1, pageSize: 20 } as any);
+    expect(prisma.leaveBalance.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { organizationId: 'org-1' } }),
+    );
+    await service.getEmployeeBalances(balanceManager, 'emp-2');
+    expect(prisma.leaveBalance.findMany).toHaveBeenLastCalledWith(
+      expect.objectContaining({ where: { organizationId: 'org-1', employeeProfileId: 'emp-2' } }),
+    );
   });
 
   it('adjusts an employee balance and writes a ledger entry', async () => {
@@ -229,6 +367,57 @@ describe('LeaveService', () => {
     const result = await service.cancelApplication(user, 'app-1', 'changed mind');
     expect(result.status).toBe(LeaveStatus.CANCELLED);
     expect(prisma.leaveBalanceLedger.create).toHaveBeenCalled();
+  });
+
+  it('denies non-owner cancellation without leave.cancel', async () => {
+    prisma.leaveApplication.findFirst.mockResolvedValue({
+      id: 'app-2',
+      organizationId: 'org-1',
+      employeeProfileId: 'emp-2',
+      employeeProfile: { userId: 'user-2' },
+      status: LeaveStatus.PENDING,
+    });
+    await expect(service.cancelApplication(user, 'app-2')).rejects.toBeInstanceOf(ForbiddenException);
+    expect(prisma.leaveBalance.update).not.toHaveBeenCalled();
+  });
+
+  it('does not treat leave.approve or leave.manage.balances as cancellation authority', async () => {
+    const approver = { ...user, permissions: ['leave.approve'] };
+    prisma.leaveApplication.findFirst.mockResolvedValue({
+      id: 'app-2',
+      organizationId: 'org-1',
+      employeeProfileId: 'emp-2',
+      employeeProfile: { userId: 'user-2' },
+      status: LeaveStatus.PENDING,
+    });
+    await expect(service.cancelApplication(approver, 'app-2')).rejects.toBeInstanceOf(ForbiddenException);
+
+    const balanceManager = { ...user, permissions: ['leave.manage.balances'] };
+    await expect(service.cancelApplication(balanceManager, 'app-2')).rejects.toBeInstanceOf(ForbiddenException);
+    expect(prisma.leaveBalance.update).not.toHaveBeenCalled();
+  });
+
+  it('allows leave.cancel to cancel another employee application', async () => {
+    const cancelManager = { ...user, permissions: ['leave.cancel'] };
+    const application: any = {
+      id: 'app-2',
+      organizationId: 'org-1',
+      employeeProfileId: 'emp-2',
+      employeeProfile: { userId: 'user-2' },
+      leaveTypeId: 'lt-1',
+      startDate: new Date('2024-06-10T00:00:00Z'),
+      endDate: new Date('2024-06-10T00:00:00Z'),
+      daysRequested: 1,
+      status: LeaveStatus.PENDING,
+    };
+    prisma.leaveApplication.findFirst
+      .mockResolvedValueOnce(application)
+      .mockResolvedValueOnce({ id: 'app-2', status: LeaveStatus.CANCELLED });
+    prisma.leaveBalance.findFirst.mockResolvedValue({ id: 'bal-1', availableDays: 9, pendingDays: 1 });
+    await service.cancelApplication(cancelManager, 'app-2');
+    expect(prisma.leaveApplication.update).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 'app-2' }, data: expect.objectContaining({ status: LeaveStatus.CANCELLED }) }),
+    );
   });
 
   it('cancels an approved application and removes system attendance', async () => {

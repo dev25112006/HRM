@@ -1,14 +1,22 @@
 import { IsOptional, IsBoolean, IsInt, Min, Max } from 'class-validator';
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
+
+function parseBooleanQuery(value: unknown): unknown {
+  if (value === true || value === false) return value;
+  if (typeof value !== 'string') return value;
+  if (value.toLowerCase() === 'true') return true;
+  if (value.toLowerCase() === 'false') return false;
+  return value;
+}
 
 export class QueryLeaveTypesDto {
   @IsOptional()
-  @Type(() => Boolean)
+  @Transform(({ value }) => parseBooleanQuery(value))
   @IsBoolean()
   includeInactive?: boolean;
 
   @IsOptional()
-  @Type(() => Boolean)
+  @Transform(({ value }) => parseBooleanQuery(value))
   @IsBoolean()
   activeOnly?: boolean;
 

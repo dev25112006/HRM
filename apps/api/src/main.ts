@@ -10,28 +10,31 @@ loadEnv({ path: resolve(process.cwd(), '..', '..', '.env') });
 async function bootstrap() {
   validateEnv(process.env);
 
-  const app = await NestFactory.create(AppModule, { cors: false });
+  const app = await NestFactory.create(AppModule, { cors: false, rawBody: true });
+  app.enableShutdownHooks();
 
   const corsOrigin = process.env.CORS_ORIGIN ?? 'http://localhost:3000';
-  // When credentials are enabled, the origin must be a specific domain (not '*')
-  // Ensure the origin is properly formatted for CORS with credentials
   const allowedOrigins = corsOrigin.split(',').map((o) => o.trim()).filter((o) => o.length > 0);
-  // If no CORS_ORIGIN is set, default to localhost for development
-  const defaultOrigin = 'http://localhost:3000';
-  const effectiveOrigin = allowedOrigins.length > 0 ? allowedOrigins[0] : defaultOrigin;
+  const allowLocalDevelopmentOrigin = process.env.NODE_ENV !== 'production';
 
   app.enableCors({
-    origin: (origin: string | undefined, callback: (err: any, allowed?: string) => void) => {
-      // Allow the configured origin or requests without an origin (like mobile apps)
-      if (!origin || allowedOrigins.includes(origin) || origin.startsWith('http://localhost') || origin.startsWith('http://127.0.0.1')) {
-        callback(null, effectiveOrigin);
+    origin: (origin: string | undefined, callback: (err: any, allowed?: string | boolean) => void) => {
+      // Requests without an Origin header (for example, server-to-server calls)
+      // do not need CORS headers. Local origins are only trusted outside production.
+      if (!origin) {
+        callback(null, false);
+      } else if (
+        allowedOrigins.includes(origin) ||
+        (allowLocalDevelopmentOrigin && /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin))
+      ) {
+        callback(null, origin);
       } else {
         callback(new Error('Not allowed by CORS'));
       }
     },
     credentials: true,
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'Idempotency-Key', 'X-Payment-Timestamp', 'X-Payment-Signature'],
   });
 
   app.useGlobalPipes(
@@ -42,7 +45,7 @@ async function bootstrap() {
     }),
   );
 
-  const port = Number(process.env.API_PORT ?? 4000);
+  const port = Number(process.env.PORT ?? process.env.API_PORT ?? 4000);
   await app.listen(port, process.env.API_HOST ?? '0.0.0.0');
   console.log(`HRM API listening on port ${port}`);
 }

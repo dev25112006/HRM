@@ -1,16 +1,18 @@
 'use client';
 
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
-  queryEmployees,
+  fetchDepartments,
+  fetchEmployeeStats,
+  fetchEmployees,
   updateEmployeeStatus,
   type Employee,
-  EMPLOYMENT_TYPES,
-  EMPLOYMENT_STATUSES,
-} from '@/lib/employeeStore';
-import { EMPLOYEE_REFERENCE_DATA } from '@/lib/employeeMockData';
+  type EmployeeStats,
+  type EmploymentStatus,
+} from '@/lib/employees';
+import { EMPLOYMENT_TYPES, EMPLOYMENT_STATUSES } from '@/lib/employeeMockData';
 import { PageHeader } from '@/components/ui/PageHeader';
 import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
@@ -23,7 +25,25 @@ import { EmptyState } from '@/components/ui/EmptyState';
 import { ErrorState } from '@/components/ui/EmptyState';
 import { Pagination } from '@/components/ui/Pagination';
 import { Dropdown } from '@/components/ui/Dropdown';
-import { IconEye, IconEdit, IconUser, IconSearch, IconX } from '@/components/ui/icons';
+import { IconUser, IconSearch, IconX } from '@/components/ui/icons';
+import { EmployeeCsvImport } from './EmployeeCsvImport';
+
+function IconEye({ className }: { className?: string }) {
+  return (
+    <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+      <path strokeLinecap="round" strokeLinejoin="round" d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z" />
+      <circle cx="12" cy="12" r="3" />
+    </svg>
+  );
+}
+
+function IconEdit({ className }: { className?: string }) {
+  return (
+    <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+      <path strokeLinecap="round" strokeLinejoin="round" d="m15 5 4 4M4 20l4-.8L19 8a2.1 2.1 0 0 0-3-3L5 16l-1 4Z" />
+    </svg>
+  );
+}
 
 const STATUS_VARIANT: Record<string, 'success' | 'warning' | 'danger'> = {
   ACTIVE: 'success',
@@ -45,75 +65,145 @@ function labelFor(options: { id: string; label: string }[], value: string): stri
   return options.find((o) => o.id === value)?.label || value;
 }
 
+type EmployeeSortKey = 'name' | 'email' | 'department' | 'designation' | 'hireDate' | 'employmentType';
+
 const PAGE_SIZE = 10;
 
 export default function EmployeeDirectory() {
   const router = useRouter();
   const [data, setData] = useState<Employee[]>([]);
   const [meta, setMeta] = useState({ page: 1, pageSize: PAGE_SIZE, total: 0, totalPages: 1 });
-  const [stats, setStats] = useState({ total: 0, active: 0, onLeave: 0, inactive: 0 });
+  const [stats, setStats] = useState<EmployeeStats | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [statsError, setStatsError] = useState<string | null>(null);
+  const [referenceError, setReferenceError] = useState<string | null>(null);
+  const [departments, setDepartments] = useState<{ id: string; name: string }[]>([]);
+  const [statusActionError, setStatusActionError] = useState<string | null>(null);
 
   const [search, setSearch] = useState('');
   const [department, setDepartment] = useState('');
-  const [employmentType, setEmploymentType] = useState('');
   const [employmentStatus, setEmploymentStatus] = useState('');
-  const [sortBy, setSortBy] = useState('joiningDate');
+  const [sortBy, setSortBy] = useState<EmployeeSortKey>('hireDate');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
 
   const [confirmOpen, setConfirmOpen] = useState(false);
-  const [confirmTarget, setConfirmTarget] = useState<{ id: string; to: Employee['employmentStatus']; label: string } | null>(null);
+  const [confirmTarget, setConfirmTarget] = useState<{ id: string; to: EmploymentStatus; label: string } | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
+    setStatsError(null);
     try {
-      const result = await queryEmployees({
-        search,
-        department: department || undefined,
-        employmentType: employmentType || undefined,
-        employmentStatus: employmentStatus || undefined,
-        sortBy,
-        sortDir,
-        page: meta.page,
-        pageSize: meta.pageSize,
-      });
-      setData(result.data);
-      setMeta(result.meta);
-      setStats({
-        total: result.data.length,
-        active: result.data.filter((e) => e.employmentStatus === 'ACTIVE').length,
-        onLeave: result.data.filter((e) => e.employmentStatus === 'LEAVE_WITHOUT_PAY').length,
-        inactive: result.data.filter(
-          (e) => e.employmentStatus === 'TERMINATED' || e.employmentStatus === 'RESIGNED' || e.employmentStatus === 'RETIRED'
-        ).length,
-      });
+      const [employeesResult, statsResult] = await Promise.allSettled([
+        fetchEmployees({
+          search: search.trim() || undefined,
+          departmentId: department || undefined,
+          status: employmentStatus || undefined,
+          page: meta.page,
+          pageSize: meta.pageSize,
+        }),
+        fetchEmployeeStats(),
+      ]);
+
+      if (employeesResult.status === 'rejected') throw employeesResult.reason;
+      setData(employeesResult.value.data);
+      setMeta(employeesResult.value.meta);
+
+      if (statsResult.status === 'fulfilled') {
+        setStats(statsResult.value);
+      } else {
+        setStats(null);
+        setStatsError(
+          statsResult.reason instanceof Error
+            ? statsResult.reason.message
+            : 'Unable to load employee statistics.',
+        );
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load employees');
     } finally {
       setLoading(false);
     }
-  }, [search, department, employmentType, employmentStatus, sortBy, sortDir, meta.page, meta.pageSize]);
+  }, [search, department, employmentStatus, meta.page, meta.pageSize]);
 
-  const handleSort = (key: string) => {
+  const handleSort = (key: EmployeeSortKey) => {
     setSortDir(sortBy === key && sortDir === 'asc' ? 'desc' : 'asc');
     setSortBy(key);
-    setMeta((m) => ({ ...m, page: 1 }));
   };
 
   const resetFilters = () => {
     setSearch('');
     setDepartment('');
-    setEmploymentType('');
     setEmploymentStatus('');
-    setSortBy('joiningDate');
+    setSortBy('hireDate');
     setSortDir('desc');
     setMeta((m) => ({ ...m, page: 1 }));
   };
 
-  const formattedDepartment = (dept: string) =>
-    EMPLOYEE_REFERENCE_DATA.departments.find((d) => d.name === dept)?.name || dept;
+  const sortedData = useMemo(() => {
+    const getSortValue = (employee: Employee): string => {
+      switch (sortBy) {
+        case 'name':
+          return `${employee.user.firstName} ${employee.user.lastName}`;
+        case 'email':
+          return employee.user.email;
+        case 'department':
+          return employee.department?.name ?? '';
+        case 'designation':
+          return employee.designation?.name ?? '';
+        case 'hireDate':
+          return employee.hireDate;
+        case 'employmentType':
+          return employee.employmentType;
+      }
+    };
+
+    return [...data].sort((a, b) => {
+      const comparison = getSortValue(a).localeCompare(getSortValue(b), undefined, {
+        numeric: true,
+        sensitivity: 'base',
+      });
+      return sortDir === 'asc' ? comparison : -comparison;
+    });
+  }, [data, sortBy, sortDir]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  useEffect(() => {
+    let active = true;
+    fetchDepartments()
+      .then((result) => {
+        if (active) setDepartments(result);
+      })
+      .catch((err: unknown) => {
+        if (active) {
+          setReferenceError(
+            err instanceof Error ? err.message : 'Unable to load department filters.',
+          );
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleStatusUpdate = async () => {
+    if (!confirmTarget) return;
+    setStatusActionError(null);
+    try {
+      await updateEmployeeStatus(confirmTarget.id, confirmTarget.to);
+      setConfirmOpen(false);
+      setConfirmTarget(null);
+      await load();
+    } catch (err) {
+      setStatusActionError(
+        err instanceof Error ? err.message : 'Unable to update employee status.',
+      );
+    }
+  };
 
   return (
     <div className="space-y-6">
@@ -122,6 +212,7 @@ export default function EmployeeDirectory() {
         description="Manage your team and employee information."
         actions={
           <div className="flex items-center gap-2">
+            <EmployeeCsvImport onComplete={() => { void load(); }} />
             <Button variant="outline" size="sm" onClick={resetFilters} disabled={loading}>
               Reset filters
             </Button>
@@ -136,10 +227,34 @@ export default function EmployeeDirectory() {
         <ErrorState title="Unable to load employees" description={error} onRetry={load} className="max-w-md mx-auto" />
       )}
 
+      {statusActionError && (
+        <div className="rounded-xl border border-danger/20 bg-danger/5 px-4 py-3 text-sm text-danger" role="alert">
+          {statusActionError}
+        </div>
+      )}
+
+      {referenceError && (
+        <div className="rounded-xl border border-warning/20 bg-warning/5 px-4 py-3 text-sm text-warning" role="status">
+          Department filters are unavailable: {referenceError}
+        </div>
+      )}
+
+      {statsError && (
+        <div className="rounded-xl border border-warning/20 bg-warning/5 px-4 py-3 text-sm text-warning" role="status">
+          Employee statistics are unavailable: {statsError}
+        </div>
+      )}
+
+      {loading && !error && (
+        <div className="rounded-xl border border-border bg-card px-4 py-8 text-center text-sm text-muted-foreground" role="status" aria-live="polite">
+          Loading employees…
+        </div>
+      )}
+
       {!loading && !error && data.length === 0 && (
         <EmptyState
           title="No employees found"
-          description="Try adjusting your search or filters to find employees."
+          description="No employees match the current search and filters."
           action={<Button onClick={resetFilters}>Reset filters</Button>}
           className="max-w-md mx-auto"
         />
@@ -149,10 +264,10 @@ export default function EmployeeDirectory() {
         <>
           <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
             {[
-              { label: 'Total Employees', value: stats.total, accent: 'bg-brand-50 text-brand-600' },
-              { label: 'Active', value: stats.active, accent: 'bg-emerald-50 text-emerald-600' },
-              { label: 'On Leave', value: stats.onLeave, accent: 'bg-amber-50 text-amber-600' },
-              { label: 'Inactive', value: stats.inactive, accent: 'bg-rose-50 text-rose-600' },
+              { label: 'Total Employees', value: stats?.total ?? 'Unavailable', accent: 'bg-brand-50 text-brand-600' },
+              { label: 'Active', value: stats?.active ?? 'Unavailable', accent: 'bg-emerald-50 text-emerald-600' },
+              { label: 'On Leave', value: stats?.onLeave ?? 'Unavailable', accent: 'bg-amber-50 text-amber-600' },
+              { label: 'New Joiners (30 days)', value: stats?.newJoiners ?? 'Unavailable', accent: 'bg-rose-50 text-rose-600' },
             ].map((card) => (
               <Card key={card.label} className="p-5">
                 <div className="flex items-center justify-between">
@@ -174,7 +289,7 @@ export default function EmployeeDirectory() {
                 <IconSearch className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
                 <Input
                   value={search}
-                  onChange={(e) => setSearch(e.target.value)}
+                    onChange={(e) => { setSearch(e.target.value); setMeta((m) => ({ ...m, page: 1 })); }}
                   placeholder="Search by name, email, employee ID…"
                   aria-label="Search employees"
                   className="pl-10"
@@ -185,16 +300,8 @@ export default function EmployeeDirectory() {
                 placeholder="All departments"
                 value={department}
                 onChange={(e) => { setDepartment(e.target.value); setMeta((m) => ({ ...m, page: 1 })); }}
-                options={EMPLOYEE_REFERENCE_DATA.departments.map((d) => ({ value: d.name, label: d.name }))}
+                options={departments.map((d) => ({ value: d.id, label: d.name }))}
                 className="w-full sm:w-auto max-w-[220px]"
-              />
-              <Select
-                label="Employment type"
-                placeholder="All types"
-                value={employmentType}
-                onChange={(e) => { setEmploymentType(e.target.value); setMeta((m) => ({ ...m, page: 1 })); }}
-                options={EMPLOYMENT_TYPES.map((t) => ({ value: t.id, label: t.label }))}
-                className="w-full sm:w-auto max-w-[200px]"
               />
               <Select
                 label="Status"
@@ -211,8 +318,8 @@ export default function EmployeeDirectory() {
             <table className="min-w-full divide-y divide-border text-sm">
               <thead className="bg-muted/50">
                 <tr>
-                  <th scope="col" onClick={() => handleSort('firstName')}>
-                    Employee <span className={`ml-1 text-xs ${sortBy === 'firstName' ? (sortDir === 'asc' ? '↑' : '↓') : ''}`} />
+                  <th scope="col" onClick={() => handleSort('name')}>
+                    Employee <span className={`ml-1 text-xs ${sortBy === 'name' ? (sortDir === 'asc' ? '↑' : '↓') : ''}`} />
                   </th>
                   <th scope="col" onClick={() => handleSort('email')}>
                     Email <span className={`ml-1 text-xs ${sortBy === 'email' ? (sortDir === 'asc' ? '↑' : '↓') : ''}`} />
@@ -223,8 +330,8 @@ export default function EmployeeDirectory() {
                   <th scope="col" onClick={() => handleSort('designation')}>
                     Designation <span className={`ml-1 text-xs ${sortBy === 'designation' ? (sortDir === 'asc' ? '↑' : '↓') : ''}`} />
                   </th>
-                  <th scope="col" onClick={() => handleSort('joiningDate')}>
-                    Joining Date <span className={`ml-1 text-xs ${sortBy === 'joiningDate' ? (sortDir === 'asc' ? '↑' : '↓') : ''}`} />
+                  <th scope="col" onClick={() => handleSort('hireDate')}>
+                    Joining Date <span className={`ml-1 text-xs ${sortBy === 'hireDate' ? (sortDir === 'asc' ? '↑' : '↓') : ''}`} />
                   </th>
                   <th scope="col" onClick={() => handleSort('employmentType')}>
                     Type <span className={`ml-1 text-xs ${sortBy === 'employmentType' ? (sortDir === 'asc' ? '↑' : '↓') : ''}`} />
@@ -234,25 +341,25 @@ export default function EmployeeDirectory() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-border">
-                {data.map((emp) => {
+                {sortedData.map((emp) => {
                   const statusVariant = STATUS_VARIANT[emp.employmentStatus] ?? 'default';
                   const isActive = emp.employmentStatus === 'ACTIVE';
-                  const name = `${emp.firstName} ${emp.lastName}`;
+                  const name = `${emp.user.firstName} ${emp.user.lastName}`;
                   return (
                     <tr key={emp.id} className="transition-colors hover:bg-muted/50">
                       <td className="px-4 py-3">
                         <div className="flex items-center gap-3">
-                          <Avatar name={name} src={emp.avatarUrl} size="sm" />
+                          <Avatar name={name} src={emp.user.avatarUrl ?? undefined} size="sm" />
                           <div className="min-w-0">
                             <p className="text-sm font-medium text-foreground truncate">{name}</p>
                             <p className="text-xs text-muted-foreground truncate">{emp.employeeId}</p>
                           </div>
                         </div>
                       </td>
-                      <td className="px-4 py-3 text-sm text-foreground">{emp.email}</td>
-                      <td className="px-4 py-3 text-sm text-foreground">{formattedDepartment(emp.department)}</td>
-                      <td className="px-4 py-3 text-sm text-foreground">{emp.designation}</td>
-                      <td className="px-4 py-3 text-sm text-foreground">{new Date(emp.joiningDate).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}</td>
+                      <td className="px-4 py-3 text-sm text-foreground">{emp.user.email}</td>
+                      <td className="px-4 py-3 text-sm text-foreground">{emp.department?.name ?? '—'}</td>
+                      <td className="px-4 py-3 text-sm text-foreground">{emp.designation?.name ?? '—'}</td>
+                      <td className="px-4 py-3 text-sm text-foreground">{new Date(emp.hireDate).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}</td>
                       <td className="px-4 py-3 text-sm text-foreground">{labelFor(EMPLOYMENT_TYPES, emp.employmentType)}</td>
                       <td className="px-4 py-3">
                         <Badge variant={statusVariant}>{STATUS_LABEL[emp.employmentStatus] ?? emp.employmentStatus}</Badge>
@@ -285,7 +392,7 @@ export default function EmployeeDirectory() {
           />
 
           <div className="mt-2 text-xs text-muted-foreground">
-            Showing <b>{((meta.page - 1) * meta.pageSize) + 1}</b> to <b>{Math.min(meta.page * meta.pageSize, meta.total)}</b> of <b>{meta.total}</b> employees
+            Sorting applies to the current page; the API does not expose server-side sorting.
           </div>
         </>
       )}
@@ -294,14 +401,7 @@ export default function EmployeeDirectory() {
         <ConfirmDialog
           open={confirmOpen}
           onClose={() => setConfirmOpen(false)}
-          onConfirm={() => {
-            if (!confirmTarget) return;
-            void updateEmployeeStatus(confirmTarget.id, confirmTarget.to).then(() => {
-              setConfirmOpen(false);
-              setConfirmTarget(null);
-              void load();
-            });
-          }}
+          onConfirm={() => { void handleStatusUpdate(); }}
           title={`Confirm ${confirmTarget?.label}`}
           description={`Are you sure you want to ${confirmTarget?.label.toLowerCase()} this employee?`}
           danger={confirmTarget?.to === 'TERMINATED'}
