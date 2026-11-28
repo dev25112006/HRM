@@ -1,11 +1,50 @@
 ﻿import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { CommerceOrderStatus, Prisma, ProvisioningStatus } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 
 @Injectable()
 export class ProvisioningService {
   constructor(private readonly prisma: PrismaService) {}
+
+  /** Internal CLI-only path for non-billing trials in a verified staging environment. */
+  async createStagingDemoTrial(tx: Prisma.TransactionClient, organizationId: string, planKey: 'professional' | 'enterprise', expectedSeatLimit: 10 | 50) {
+    if (process.env.NODE_ENV !== 'production' || process.env.DEPLOYMENT_ENV !== 'staging') {
+      throw new ConflictException('STAGING_DEMO_TRIALS_REQUIRE_STAGING');
+    }
+    const expected = planKey === 'professional' ? 10 : 50;
+    if (expectedSeatLimit !== expected) throw new ConflictException('STAGING_DEMO_PLAN_LIMIT_MISMATCH');
+    const plan = await tx.subscriptionPlan.findFirst({
+      where: { key: planKey, isActive: true, product: { slug: 'hrm', isActive: true } },
+      include: { prices: { where: { isActive: true, billingInterval: 'MONTHLY', currency: 'INR', amountMinor: { gt: 0 } }, orderBy: { version: 'desc' }, take: 1 } },
+    });
+    if (!plan) throw new NotFoundException('ACTIVE_STAGING_DEMO_PLAN_NOT_FOUND');
+    const entitlements = plan.entitlements && typeof plan.entitlements === 'object' && !Array.isArray(plan.entitlements)
+      ? plan.entitlements as Record<string, unknown>
+      : {};
+    if (entitlements.maxUsers !== expectedSeatLimit) throw new ConflictException('STAGING_DEMO_PLAN_ENTITLEMENT_MISMATCH');
+    const price = plan.prices[0];
+    if (!price) throw new ConflictException('ACTIVE_MONTHLY_CATALOG_PRICE_REQUIRED');
+
+    const existing = await tx.tenantSubscription.findUnique({ where: { organizationId } });
+    if (existing) {
+      if (existing.planId !== plan.id || existing.priceId !== price.id || existing.status !== 'TRIAL' || !isDeepStrictEqual(existing.entitlements, plan.entitlements)) {
+        throw new ConflictException('EXISTING_DEMO_SUBSCRIPTION_CONFLICT');
+      }
+      return existing;
+    }
+    const startsAt = new Date();
+    return tx.tenantSubscription.create({ data: {
+      organizationId,
+      planId: plan.id,
+      priceId: price.id,
+      status: 'TRIAL',
+      startsAt,
+      trialEndsAt: new Date(startsAt.getTime() + 30 * 24 * 60 * 60 * 1000),
+      entitlements: plan.entitlements ?? Prisma.JsonNull,
+    } });
+  }
 
   async provision(dto: { orderId: string; organizationName: string; organizationSlug?: string; ownerEmail: string; ownerName: string; planKey: string; entitlements?: Record<string, unknown> }, idempotencyKey: string) {
     const paidOrder = await this.prisma.commerceOrder.findUnique({ where: { id: dto.orderId }, include: { plan: true } });

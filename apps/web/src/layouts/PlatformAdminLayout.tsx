@@ -18,7 +18,7 @@ export const PlatformAdminLayout: React.FC<PlatformAdminLayoutProps> = ({
   return (
     <div className="min-h-screen bg-gray-50">
       <nav className="bg-blue-600 text-white p-4">
-        <div className="max-w-7xl mx-auto">
+        <div className="w-full">
           <div className="flex items-center justify-between">
             <h1 className="text-xl font-bold">HRM Platform Admin</h1>
             <span className="text-sm">Welcome, {user?.firstName}</span>
@@ -46,7 +46,7 @@ export const PlatformAdminLayout: React.FC<PlatformAdminLayoutProps> = ({
         </div>
       </nav>
 
-      <main className="p-6">
+      <main className="w-full min-w-0 p-4 sm:p-5 lg:p-6">
         {children}
       </main>
     </div>

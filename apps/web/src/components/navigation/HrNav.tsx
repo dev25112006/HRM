@@ -3,7 +3,7 @@ import { useAuth } from '@/lib/use-auth';
 import Link from 'next/link';
 
 export const HrNav: React.FC = () => {
-  const { user, loading } = useAuth();
+  const { loading } = useAuth();
 
   if (loading) {
     return <div>Loading navigation...</div>;
@@ -11,7 +11,7 @@ export const HrNav: React.FC = () => {
 
   return (
     <nav className="bg-purple-600 text-white p-3">
-      <div className="max-w-2xl mx-auto">
+      <div className="w-full">
         <h2 className="text-lg font-bold mb-3">HR Manager</h2>
         <ul className="space-y-2">
           <li>

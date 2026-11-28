@@ -1,15 +1,15 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as P from '@/lib/platform';
 
+const pageSize = 25;
 const statusOptions = [
-  { value: 'TRIAL', label: 'Trial' },
-  { value: 'ACTIVE', label: 'Active' },
-  { value: 'PAST_DUE', label: 'Past due' },
-  { value: 'SUSPENDED', label: 'Suspended' },
+  { value: 'TRIAL', label: 'Trial' }, { value: 'ACTIVE', label: 'Active' },
+  { value: 'PAST_DUE', label: 'Past due' }, { value: 'SUSPENDED', label: 'Suspended' },
   { value: 'CANCELLED', label: 'Cancelled' },
 ];
+const filterStatusOptions = [...statusOptions, { value: 'EXPIRED', label: 'Expired' }];
 
 function money(amountMinor: number, currency: string) {
   try { return new Intl.NumberFormat(undefined, { style: 'currency', currency }).format(amountMinor / 100); }
@@ -24,62 +24,94 @@ function currentStatus(subscription: P.PlatformSubscription | null) {
 }
 
 export default function PlatformSubscriptionsPage() {
-  const [organizations, setOrganizations] = useState<P.PlatformOrganization[]>([]);
-  const [subscriptions, setSubscriptions] = useState<Record<string, P.PlatformSubscription | null>>({});
+  const [rows, setRows] = useState<P.PlatformSubscriptionOverviewRow[]>([]);
+  const [meta, setMeta] = useState<P.Paginated<P.PlatformSubscriptionOverviewRow>['meta'] | null>(null);
   const [plans, setPlans] = useState<P.PlatformPlan[]>([]);
+  const [page, setPage] = useState(1);
+  const [searchInput, setSearchInput] = useState('');
+  const [statusInput, setStatusInput] = useState('');
+  const [filters, setFilters] = useState({ search: '', status: '' });
+  const [organizationSearch, setOrganizationSearch] = useState('');
+  const [organizationOptions, setOrganizationOptions] = useState<P.PlatformOrganization[]>([]);
+  const [selectedOrganization, setSelectedOrganization] = useState<P.PlatformOrganization | null>(null);
+  const [organizationLoading, setOrganizationLoading] = useState(false);
+  const [organizationError, setOrganizationError] = useState<string | null>(null);
   const [orgId, setOrgId] = useState('');
   const [planKey, setPlanKey] = useState('');
   const [priceId, setPriceId] = useState('');
-  const [status, setStatus] = useState<'TRIAL' | 'ACTIVE'>('TRIAL');
+  const [assignmentStatus, setAssignmentStatus] = useState<'TRIAL' | 'ACTIVE'>('TRIAL');
   const [trialEndsAt, setTrialEndsAt] = useState('');
   const [reviewOpen, setReviewOpen] = useState(false);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
+  const loadRequestGeneration = useRef(0);
 
   const load = useCallback(async () => {
+    const requestGeneration = ++loadRequestGeneration.current;
     setLoading(true);
     setError(null);
     try {
-      const [orgs, availablePlans] = await Promise.all([P.fetchPlatformOrganizations({}), P.fetchPlans()]);
-      setOrganizations(orgs);
-      setPlans(availablePlans);
-      const subs: Record<string, P.PlatformSubscription | null> = {};
-      await Promise.all(orgs.map(async (org) => {
-        try { subs[org.id] = await P.fetchOrganizationSubscription(org.id); }
-        catch (err) {
-          if (err instanceof Error && /not found/i.test(err.message)) subs[org.id] = null;
-          else throw err;
-        }
-      }));
-      setSubscriptions(subs);
+      const [result, availablePlans] = await Promise.all([
+        P.fetchPlatformSubscriptions({ page, limit: pageSize, search: filters.search, status: filters.status }),
+        P.fetchPlans(),
+      ]);
+      if (requestGeneration === loadRequestGeneration.current) {
+        setRows(result.data);
+        setMeta(result.meta);
+        setPage((current) => current === result.meta.page ? current : result.meta.page);
+        setPlans(availablePlans);
+      }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load subscriptions');
+      if (requestGeneration === loadRequestGeneration.current) {
+        setError(err instanceof Error ? err.message : 'Failed to load subscriptions');
+      }
     } finally {
-      setLoading(false);
+      if (requestGeneration === loadRequestGeneration.current) setLoading(false);
     }
-  }, []);
+  }, [filters, page]);
 
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    void load();
+    return () => { loadRequestGeneration.current += 1; };
+  }, [load]);
+
+  useEffect(() => {
+    let active = true;
+    const timer = window.setTimeout(async () => {
+      setOrganizationLoading(true);
+      setOrganizationError(null);
+      try {
+        const result = await P.fetchPlatformOrganizations({ page: 1, limit: 100, search: organizationSearch.trim() });
+        if (active) setOrganizationOptions(result.data);
+      } catch (err) {
+        if (active) setOrganizationError(err instanceof Error ? err.message : 'Could not search organizations');
+      } finally {
+        if (active) setOrganizationLoading(false);
+      }
+    }, 250);
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [organizationSearch]);
 
   const selectedPlan = plans.find((plan) => plan.key === planKey);
-  const planPrices = selectedPlan?.prices ?? [];
+  const planPrices = (selectedPlan?.prices ?? []).filter((price) => price.isActive !== false && price.currency === 'INR' && price.billingInterval === 'MONTHLY');
   const selectedPrice = planPrices.find((price) => price.id === priceId) ?? null;
-  const selectedOrganization = organizations.find((org) => org.id === orgId);
+  const selectorOptions = useMemo(() => selectedOrganization && !organizationOptions.some((org) => org.id === selectedOrganization.id)
+    ? [selectedOrganization, ...organizationOptions] : organizationOptions, [organizationOptions, selectedOrganization]);
   const entitlementEntries = useMemo(() => Object.entries(selectedPlan?.entitlements ?? {}), [selectedPlan]);
 
   const selectPlan = (key: string) => {
     const plan = plans.find((item) => item.key === key);
     setPlanKey(key);
-    setPriceId(plan?.prices?.[0]?.id ?? '');
+    setPriceId((plan?.prices ?? []).find((price) => price.isActive !== false && price.currency === 'INR' && price.billingInterval === 'MONTHLY')?.id ?? '');
   };
 
   const requestAssignment = (event: React.FormEvent) => {
     event.preventDefault();
     setError(null);
     setMessage(null);
-    if (status === 'ACTIVE' && !selectedPrice) {
+    if (assignmentStatus === 'ACTIVE' && !selectedPrice) {
       setError('An active subscription requires a configured price for this plan.');
       return;
     }
@@ -94,16 +126,18 @@ export default function PlatformSubscriptionsPage() {
       await P.assignSubscription(orgId, {
         planKey,
         priceId: selectedPrice?.id,
-        status,
-        trialEndsAt: status === 'TRIAL' && trialEndsAt ? new Date(`${trialEndsAt}T23:59:59`).toISOString() : undefined,
+        status: assignmentStatus,
+        trialEndsAt: assignmentStatus === 'TRIAL' && trialEndsAt ? new Date(`${trialEndsAt}T23:59:59`).toISOString() : undefined,
       });
       setReviewOpen(false);
-      setMessage('Subscription saved. Refresh the page to verify the persisted assignment.');
+      setMessage('Subscription assignment saved. The organization list has been refreshed with its plan, status, seats, renewal date, and monthly total.');
       setOrgId('');
+      setSelectedOrganization(null);
+      setOrganizationSearch('');
       setPlanKey('');
       setPriceId('');
       setTrialEndsAt('');
-      setStatus('TRIAL');
+      setAssignmentStatus('TRIAL');
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to assign subscription');
@@ -123,7 +157,11 @@ export default function PlatformSubscriptionsPage() {
     }
   };
 
-  if (loading) return <div className="text-sm text-slate-500">Loading subscriptions…</div>;
+  const applyFilters = (event: React.FormEvent) => {
+    event.preventDefault();
+    setPage(1);
+    setFilters({ search: searchInput.trim(), status: statusInput });
+  };
 
   return (
     <div className="space-y-6">
@@ -135,16 +173,21 @@ export default function PlatformSubscriptionsPage() {
       {message && <div role="status" className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-700">{message}</div>}
 
       <form onSubmit={requestAssignment} className="grid gap-4 rounded-xl border border-slate-200 bg-white p-5 shadow-card lg:grid-cols-2">
-        <label className="grid gap-1.5 text-sm font-medium text-slate-700">Organization
-          <select value={orgId} onChange={(event) => setOrgId(event.target.value)} className="rounded-lg border border-slate-200 px-3 py-2.5" required>
+        <div className="grid gap-1.5 text-sm font-medium text-slate-700">
+          <label htmlFor="organization-search">Search organizations</label>
+          <input id="organization-search" value={organizationSearch} onChange={(event) => setOrganizationSearch(event.target.value)} placeholder="Name or slug" className="rounded-lg border border-slate-200 px-3 py-2.5" />
+          <select aria-label="Organization" value={orgId} onChange={(event) => { const selected = selectorOptions.find((org) => org.id === event.target.value) ?? null; setOrgId(event.target.value); setSelectedOrganization(selected); }} className="rounded-lg border border-slate-200 px-3 py-2.5" required>
             <option value="">Select organization</option>
-            {organizations.map((org) => <option key={org.id} value={org.id}>{org.name} · {org.status}</option>)}
+            {selectorOptions.map((org) => <option key={org.id} value={org.id}>{org.name} · {org.status}</option>)}
           </select>
-        </label>
+          {organizationLoading && <span role="status" className="text-xs text-slate-500">Searching organizations…</span>}
+          {organizationError && <span role="alert" className="text-xs text-red-600">{organizationError}</span>}
+          {!organizationLoading && !organizationError && organizationSearch.trim() && organizationOptions.length === 0 && <span className="text-xs text-slate-500">No matching organizations.</span>}
+        </div>
         <label className="grid gap-1.5 text-sm font-medium text-slate-700">Plan
           <select value={planKey} onChange={(event) => selectPlan(event.target.value)} className="rounded-lg border border-slate-200 px-3 py-2.5" required>
             <option value="">Select plan</option>
-            {plans.map((plan) => <option key={plan.id} value={plan.key}>{plan.name}</option>)}
+            {plans.filter((plan) => plan.isActive && plan.product?.slug === 'hrm' && plan.product.isActive).map((plan) => <option key={plan.id} value={plan.key}>{plan.name}</option>)}
           </select>
         </label>
         <label className="grid gap-1.5 text-sm font-medium text-slate-700">Billing cycle and price
@@ -154,12 +197,11 @@ export default function PlatformSubscriptionsPage() {
           </select>
         </label>
         <label className="grid gap-1.5 text-sm font-medium text-slate-700">Assignment status
-          <select value={status} onChange={(event) => setStatus(event.target.value as 'TRIAL' | 'ACTIVE')} className="rounded-lg border border-slate-200 px-3 py-2.5">
-            <option value="TRIAL">Trial</option>
-            <option value="ACTIVE" disabled={!selectedPrice}>Active (requires an active catalog price)</option>
+          <select value={assignmentStatus} onChange={(event) => setAssignmentStatus(event.target.value as 'TRIAL' | 'ACTIVE')} className="rounded-lg border border-slate-200 px-3 py-2.5">
+            <option value="TRIAL">Trial</option><option value="ACTIVE" disabled={!selectedPrice}>Active (requires an active catalog price)</option>
           </select>
         </label>
-        {status === 'TRIAL' && <label className="grid gap-1.5 text-sm font-medium text-slate-700">Trial end date (optional)
+        {assignmentStatus === 'TRIAL' && <label className="grid gap-1.5 text-sm font-medium text-slate-700">Trial end date (optional)
           <input type="date" value={trialEndsAt} onChange={(event) => setTrialEndsAt(event.target.value)} min={new Date().toISOString().slice(0, 10)} className="rounded-lg border border-slate-200 px-3 py-2.5" />
         </label>}
         {selectedPlan && <div className="rounded-lg bg-slate-50 p-4 text-sm text-slate-700 lg:col-span-2">
@@ -170,42 +212,45 @@ export default function PlatformSubscriptionsPage() {
         </div>}
         <div className="flex items-center justify-between gap-3 lg:col-span-2">
           <p className="text-xs text-slate-500">Changes are recorded in the platform audit log. This admin assignment does not represent a verified payment.</p>
-          <button disabled={!orgId || !planKey} className="shrink-0 rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-medium text-white disabled:opacity-50">Review assignment</button>
+          <div className="flex flex-wrap items-center gap-3">{!plans.some((plan) => plan.isActive && plan.product?.slug === 'hrm' && plan.product.isActive) && <span className="text-xs text-amber-700">No active HRM plans are configured. Configure a plan and monthly price first.</span>}<button disabled={!orgId || !planKey || organizationLoading || !selectedPlan?.isActive || !selectedPlan.product?.isActive} className="shrink-0 rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-medium text-white disabled:opacity-50">Review assignment</button></div>
         </div>
       </form>
 
+      <form onSubmit={applyFilters} className="flex flex-wrap items-end gap-3 rounded-xl border border-slate-200 bg-white p-4">
+        <label className="grid gap-1 text-sm">Organization search<input value={searchInput} onChange={(event) => setSearchInput(event.target.value)} className="rounded-lg border border-slate-200 px-3 py-2" placeholder="Name or slug" /></label>
+        <label className="grid gap-1 text-sm">Subscription status<select value={statusInput} onChange={(event) => setStatusInput(event.target.value)} className="rounded-lg border border-slate-200 px-3 py-2"><option value="">All statuses</option><option value="UNASSIGNED">Unassigned</option>{filterStatusOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select></label>
+        <button className="rounded-lg bg-slate-800 px-4 py-2 text-sm font-medium text-white">Apply filters</button>
+      </form>
+
       <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-card">
+        {loading && <div role="status" className="border-b px-4 py-3 text-sm text-slate-500">Loading subscriptions…</div>}
         <div className="overflow-x-auto">
           <table className="min-w-full text-left text-sm">
-            <thead className="bg-slate-50 text-xs uppercase tracking-wider text-slate-500"><tr>
-              <th className="px-4 py-3">Organization</th><th className="px-4 py-3">Plan</th><th className="px-4 py-3">Billing cycle</th><th className="px-4 py-3">Price</th><th className="px-4 py-3">Status</th><th className="px-4 py-3">Expires</th><th className="px-4 py-3">Change status</th>
-            </tr></thead>
+            <thead className="bg-slate-50 text-xs uppercase tracking-wider text-slate-500"><tr><th className="px-4 py-3">Organization</th><th className="px-4 py-3">Plan</th><th className="px-4 py-3">Cycle</th><th className="px-4 py-3">Flat fee</th><th className="px-4 py-3">Registered users</th><th className="px-4 py-3">Monthly total</th><th className="px-4 py-3">Status</th><th className="px-4 py-3">Expires</th><th className="px-4 py-3">Change status</th></tr></thead>
             <tbody className="divide-y divide-slate-100">
-              {organizations.map((org) => {
-                const subscription = subscriptions[org.id] ?? null;
+              {rows.map(({ organization, subscription }) => {
                 const expiry = subscription?.status === 'TRIAL' ? subscription.trialEndsAt : subscription?.endsAt;
-                return <tr key={org.id} className="hover:bg-slate-50/60">
-                  <td className="px-4 py-3 font-medium text-slate-900">{org.name}</td>
-                  <td className="px-4 py-3">{subscription?.plan?.name ?? 'No subscription'}</td>
-                  <td className="px-4 py-3">{subscription?.price?.billingInterval?.replace('_', ' ') ?? '—'}</td>
-                  <td className="px-4 py-3">{subscription?.price ? money(subscription.price.amountMinor, subscription.price.currency) : '—'}</td>
-                  <td className="px-4 py-3"><span className="rounded-full bg-slate-100 px-2 py-1 text-xs font-medium">{currentStatus(subscription)}</span></td>
-                  <td className="px-4 py-3">{expiry ? new Date(expiry).toLocaleDateString() : '—'}</td>
-                  <td className="px-4 py-3">{subscription && <select aria-label={`Change ${org.name} subscription status`} value={subscription.status} onChange={(event) => void changeStatus(org.id, event.target.value)} className="rounded border border-slate-200 px-2 py-1 text-xs">
-                    {statusOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
-                  </select>}</td>
+                return <tr key={organization.id} className="hover:bg-slate-50/60">
+                  <td className="px-4 py-3 font-medium text-slate-900">{organization.name}</td><td className="px-4 py-3">{subscription?.plan?.name ?? 'No subscription'}{subscription?.scheduledChange && <small className="block text-blue-700">Scheduled: {subscription.scheduledChange.targetPlanName} on {new Date(subscription.scheduledChange.effectiveAt).toLocaleDateString()}</small>}</td><td className="px-4 py-3">{subscription?.price?.billingInterval?.replace('_', ' ') ?? '—'}</td><td className="px-4 py-3">{subscription?.usage?.flatMonthlyFeeMinor == null ? '—' : money(subscription.usage.flatMonthlyFeeMinor, subscription.price?.currency ?? 'INR')}</td><td className="px-4 py-3">{subscription?.usage ? `${subscription.usage.registeredUsers} / ${subscription.usage.seatLimit ?? '∞'} (${subscription.usage.availableSeats ?? '—'} available)` : '—'}{subscription?.usage && <small className="block text-slate-500">{money(subscription.usage.perUserMonthlyFeeMinor, 'INR')} per user</small>}</td><td className="px-4 py-3">{subscription?.usage?.monthlyTotalMinor == null ? '—' : money(subscription.usage.monthlyTotalMinor, 'INR')}</td>
+                  <td className="px-4 py-3"><span className="rounded-full bg-slate-100 px-2 py-1 text-xs font-medium">{currentStatus(subscription)}</span></td><td className="px-4 py-3">{expiry ? new Date(expiry).toLocaleDateString() : '—'}</td>
+                  <td className="px-4 py-3">{subscription && <select aria-label={`Change ${organization.name} subscription status`} value={subscription.status} onChange={(event) => void changeStatus(organization.id, event.target.value)} className="rounded border border-slate-200 px-2 py-1 text-xs">{statusOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select>}</td>
                 </tr>;
               })}
-              {organizations.length === 0 && <tr><td colSpan={7} className="px-4 py-10 text-center text-slate-500">No organizations are available.</td></tr>}
+              {!loading && !error && rows.length === 0 && <tr><td colSpan={9} className="px-4 py-10 text-center text-slate-500">No organizations match these filters.</td></tr>}
+              {!loading && error && rows.length === 0 && <tr><td colSpan={9} className="px-4 py-10 text-center text-slate-500">Subscriptions could not be loaded.</td></tr>}
             </tbody>
           </table>
         </div>
+        {meta && <div className="flex flex-wrap items-center justify-between gap-3 border-t px-4 py-3 text-sm text-slate-600">
+          <span>{meta.total} organizations · Page {meta.page} of {meta.totalPages}</span>
+          <div className="flex gap-2"><button type="button" disabled={loading || meta.page <= 1} onClick={() => setPage((current) => Math.max(1, current - 1))} className="rounded border px-3 py-1.5 disabled:opacity-50">Previous</button><button type="button" disabled={loading || meta.page >= meta.totalPages} onClick={() => setPage((current) => current + 1)} className="rounded border px-3 py-1.5 disabled:opacity-50">Next</button></div>
+        </div>}
       </div>
 
       {reviewOpen && selectedOrganization && selectedPlan && <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget && !saving) setReviewOpen(false); }}>
         <section role="dialog" aria-modal="true" aria-labelledby="assignment-review-title" className="w-full max-w-lg rounded-2xl bg-white p-6 shadow-2xl">
           <h2 id="assignment-review-title" className="text-lg font-semibold text-slate-900">Confirm subscription assignment</h2>
-          <dl className="mt-4 space-y-3 text-sm"><div className="flex justify-between gap-4"><dt className="text-slate-500">Organization</dt><dd className="font-medium text-slate-900">{selectedOrganization.name}</dd></div><div className="flex justify-between gap-4"><dt className="text-slate-500">Plan</dt><dd className="font-medium text-slate-900">{selectedPlan.name}</dd></div><div className="flex justify-between gap-4"><dt className="text-slate-500">Price and cycle</dt><dd className="font-medium text-slate-900">{selectedPrice ? `${selectedPrice.billingInterval.replace('_', ' ')} · ${money(selectedPrice.amountMinor, selectedPrice.currency)}` : 'No price (trial only)'}</dd></div><div className="flex justify-between gap-4"><dt className="text-slate-500">Status</dt><dd className="font-medium text-slate-900">{status}{status === 'TRIAL' && trialEndsAt ? ` until ${new Date(`${trialEndsAt}T00:00:00`).toLocaleDateString()}` : ''}</dd></div></dl>
+          <dl className="mt-4 space-y-3 text-sm"><div className="flex justify-between gap-4"><dt className="text-slate-500">Organization</dt><dd className="font-medium text-slate-900">{selectedOrganization.name}</dd></div><div className="flex justify-between gap-4"><dt className="text-slate-500">Plan</dt><dd className="font-medium text-slate-900">{selectedPlan.name}</dd></div><div className="flex justify-between gap-4"><dt className="text-slate-500">Price and cycle</dt><dd className="font-medium text-slate-900">{selectedPrice ? `${selectedPrice.billingInterval.replace('_', ' ')} · ${money(selectedPrice.amountMinor, selectedPrice.currency)}` : 'No price (trial only)'}</dd></div><div className="flex justify-between gap-4"><dt className="text-slate-500">Status</dt><dd className="font-medium text-slate-900">{assignmentStatus}{assignmentStatus === 'TRIAL' && trialEndsAt ? ` until ${new Date(`${trialEndsAt}T00:00:00`).toLocaleDateString()}` : ''}</dd></div></dl>
           <p className="mt-4 rounded-lg bg-amber-50 p-3 text-xs text-amber-900">This administrative assignment changes entitlements. It does not confirm or create a payment transaction.</p>
           <div className="mt-6 flex justify-end gap-3"><button type="button" disabled={saving} onClick={() => setReviewOpen(false)} className="rounded-lg border border-slate-200 px-4 py-2 text-sm">Cancel</button><button type="button" disabled={saving} onClick={() => void assign()} className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white disabled:opacity-50">{saving ? 'Saving…' : 'Confirm assignment'}</button></div>
         </section>

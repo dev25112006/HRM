@@ -24,21 +24,37 @@ export class JwtAuthGuard implements CanActivate {
     const token = this.extractToken(request);
     if (!token) throw new UnauthorizedException('Unauthenticated');
     const payload = this.auth.verifyAccessToken(token);
-    if (!payload) throw new UnauthorizedException('Invalid token');
+    if (!payload?.sid) throw new UnauthorizedException('Invalid session token');
 
     if (this.prisma && payload.sub) {
       const user = await this.prisma.user.findFirst({
         where: { id: payload.sub, isActive: true, deletedAt: null },
-        select: { id: true, mustChangePassword: true, platformRole: { select: { scope: true } } },
+        select: {
+          id: true,
+          mustChangePassword: true,
+          platformRole: {
+            select: {
+              key: true,
+              scope: true,
+              permissions: { select: { permission: { select: { key: true } } } },
+            },
+          },
+        },
       });
       if (!user) throw new UnauthorizedException('Inactive user');
       if (user.mustChangePassword) throw new ForbiddenException('PASSWORD_CHANGE_REQUIRED');
       if (payload.orgId === null && (!user.platformRole || user.platformRole.scope !== 'PLATFORM')) {
         throw new UnauthorizedException('Inactive platform role');
       }
+      if (payload.orgId === null && user.platformRole) {
+        // Platform endpoints using role/permission metadata must not rely on
+        // stale grants from an access token after the platform role changes.
+        payload.role = user.platformRole.key;
+        payload.permissions = user.platformRole.permissions.map(({ permission }) => permission.key);
+      }
     }
 
-    if (this.prisma && payload.sid) {
+    if (this.prisma) {
       const session = await this.prisma.session.findFirst({
         where: { id: payload.sid, userId: payload.sub, revokedAt: null, expiresAt: { gt: new Date() } },
         select: { id: true },
@@ -57,8 +73,26 @@ export class JwtAuthGuard implements CanActivate {
           isActive: true,
           organization: { status: 'ACTIVE' },
         },
+        select: {
+          role: {
+            select: {
+              key: true,
+              scope: true,
+              permissions: { select: { permission: { select: { key: true } } } },
+            },
+          },
+        },
       });
       if (!membership) throw new UnauthorizedException('Inactive organization membership');
+      if (membership.role && membership.role.scope !== 'ORGANIZATION') {
+        throw new UnauthorizedException('Invalid organization role');
+      }
+
+      // Tenant role grants can change before an access JWT expires. Resolve the
+      // current grants from the active membership on every request so revoked
+      // permissions do not remain effective for the rest of the token TTL.
+      payload.role = membership.role?.key ?? null;
+      payload.permissions = membership.role?.permissions.map(({ permission }) => permission.key) ?? [];
     }
 
     request.user = payload;

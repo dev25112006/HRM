@@ -24,9 +24,10 @@ Required production settings include:
 - `NEXT_PUBLIC_API_BASE_URL` and `PUBLIC_APP_URL` - Public API and frontend origins
 - `DOCUMENT_STORAGE_DIR` - Durable private storage mounted for the API
 
-The API currently supports an optional provider-independent email relay via
-`EMAIL_PROVIDER_URL` and `EMAIL_PROVIDER_API_KEY`. Configure a reachable relay
-before relying on password reset or invitation email delivery.
+The API supports an optional provider-independent email relay via
+`EMAIL_PROVIDER_URL` and `EMAIL_PROVIDER_API_KEY`. Password reset and
+provisioning welcome email delivery use this relay. Configure and verify a
+reachable provider before relying on email-dependent workflows.
 
 ### Demo accounts
 
@@ -131,6 +132,36 @@ The CORS origin is configured in the `.env` file:
 
 Update the `API_HOST` and `CORS_ORIGIN` variables based on your deployment setup.
 
+For cookie authentication, deploy the frontend and API on HTTPS origins under
+the same registrable domain (for example, `app.example.com` and
+`api.example.com`). Configure the exact frontend origin in `CORS_ORIGIN`.
+Separate Vercel and Render default hostnames are cross-site and are not a
+recommended: the application requires an explicit `AUTH_COOKIE_SAME_SITE` in
+production. Use `lax` for same-site custom domains. `none` is only for a
+deliberately cross-site topology, always sets `Secure`, and can still be blocked
+by browser third-party-cookie policies. Do not switch to `none` just to silence
+cookie errors; verify the real production domains in supported browsers first.
+Cookies are host-only (no `Domain` attribute), which is appropriate when the API
+sets and receives them on its own API hostname.
+
+Production Render API configuration must include:
+
+- `CORS_ORIGIN`: exact comma-separated HTTPS frontend origins; no wildcard or
+  path. The API refuses production startup if this is missing or invalid.
+- `AUTH_COOKIE_SAME_SITE`: explicitly choose `lax`, `strict`, or `none` after
+  confirming the frontend/API site relationship.
+- `JWT_SECRET` and other required secrets via Render's secret environment
+  settings; never put their values in this guide or repository.
+
+Browser requests use HttpOnly cookies with `credentials: include`; the global
+OriginGuard validates state-changing requests against the same exact origin
+allowlist. A missing Origin/Referer is rejected when auth cookies are present.
+Non-browser callers must use a non-cookie authentication mechanism; provider
+webhooks use their provider signature validation. This repository does not
+currently provide general-purpose service-account credentials for arbitrary
+third-party API clients, so do not use cookie login or disable OriginGuard as an
+integration workaround.
+
 ### 7. Email Provider
 
 Email delivery uses the configured provider-independent HTTP relay. Set
@@ -140,18 +171,34 @@ and other email-dependent workflows are not production-ready.
 
 ### 8. Payment Gateway
 
-The implemented checkout flow is sandbox-only and uses the application webhook
-secret; it is not a PayU or other live payment integration. Do not enable real
-charges or claim production payment readiness. A provider adapter, provider
-signature/hash verification, reconciliation, and successful test transactions
-must be implemented and verified before accepting payments.
+The application includes a PayU hosted checkout adapter, callback hash
+validation, server-side payment verification, webhook handling, and
+reconciliation logic. Unit tests cover these paths, but merchant sandbox
+credentials and a complete external callback transaction have not been
+verified as part of this audit. Keep `PAYMENT_PROVIDER_MODE=sandbox` until the
+merchant's test environment has passed an end-to-end checkout and callback
+verification. Configure PayU credentials, callback URLs, the public app URL,
+and webhook secret in the API environment. Automatic recurring renewals and
+refund processing are not implemented.
 
 ### 9. Database Backups
 
-For Render PostgreSQL:
-- Enable automatic backups in the Render dashboard
-- Or set up manual pgBackups: `pg_dump $DATABASE_URL > backup.sql`
-- Restore: `psql $DATABASE_URL < backup.sql`
+Configure provider-managed encrypted backups and point-in-time recovery for the
+production PostgreSQL instance. Set retention to at least 35 daily restore
+points and retain WAL/PITR for at least 7 days (target RPO: 15 minutes). Add a
+separate daily logical backup encrypted with the organization's KMS-managed key
+and stored in a private, versioned backup bucket in a separate account. Retain
+35 daily and 12 monthly copies. Do not write an unencrypted `pg_dump` to disk
+or restore into the live database as a verification step.
+
+Before enabling this configuration, the deployment owner must select the
+provider, backup bucket, encryption key, access identities, retention lock, and
+alert destination. None of those provider credentials or settings are supplied
+by this repository. Restore drills must target a new isolated disposable
+database, verify `prisma migrate status` and application readiness, and record
+the backup checksum, restore duration, migration state, and health result.
+Keep restored HR data private and remove it through the provider's approved
+disposal process after the drill.
 
 ### 10. Monitoring and Error Logging
 

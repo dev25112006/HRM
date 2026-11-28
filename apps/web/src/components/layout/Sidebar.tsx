@@ -22,21 +22,22 @@ interface NavItem {
   icon: React.ComponentType<{ className?: string }>;
   disabled?: boolean;
   permission?: string;
+  module?: string;
 }
 
 const mainNav: NavItem[] = [
-  { href: '/dashboard', label: 'Dashboard', icon: IconDashboard },
-  { href: '/employees', label: 'Employees', icon: IconEmployees, permission: 'employees.view' },
-  { href: '/attendance', label: 'Attendance', icon: IconAttendance, permission: 'attendance.view' },
-  { href: '/leave', label: 'Leave', icon: IconLeave, permission: 'leave.view' },
-  { href: '/payroll', label: 'Payroll', icon: IconPayroll, permission: 'payroll.view' },
-  { href: '/recruitment', label: 'Recruitment', icon: IconRecruitment, permission: 'recruitment.view.dashboard' },
-  { href: '/vendors', label: 'Vendors', icon: IconVendors, permission: 'vendors.view' },
-  { href: '/reports', label: 'Reports', icon: IconReports, permission: 'reports.view' },
+  { href: '/dashboard', label: 'Dashboard', icon: IconDashboard, module: 'dashboard' },
+  { href: '/employees', label: 'Employees', icon: IconEmployees, permission: 'employees.view', module: 'employees' },
+  { href: '/attendance', label: 'Attendance', icon: IconAttendance, permission: 'attendance.view', module: 'attendance' },
+  { href: '/leave', label: 'Leave', icon: IconLeave, permission: 'leave.view', module: 'leave' },
+  { href: '/payroll', label: 'Payroll', icon: IconPayroll, permission: 'payroll.view', module: 'payroll' },
+  { href: '/recruitment', label: 'Recruitment', icon: IconRecruitment, permission: 'recruitment.view.dashboard', module: 'recruitment' },
+  { href: '/vendors', label: 'Vendors', icon: IconVendors, permission: 'vendors.view', module: 'vendors' },
+  { href: '/reports', label: 'Reports', icon: IconReports, permission: 'reports.view', module: 'reports' },
 ];
 
 const settingsNav: NavItem[] = [
-  { href: '/settings', label: 'Settings', icon: IconSettings },
+  { href: '/settings', label: 'Settings', icon: IconSettings, module: 'settings' },
 ];
 
 export function Sidebar({
@@ -63,34 +64,35 @@ export function Sidebar({
   };
 
   const employeeNav: NavItem[] = [
-    { href: '/employee/dashboard', label: 'Dashboard', icon: IconDashboard },
-    { href: '/employee/profile', label: 'My Profile', icon: IconEmployees },
-    { href: '/attendance', label: 'Attendance', icon: IconAttendance },
-    { href: '/leave', label: 'Leave', icon: IconLeave },
-    { href: '/payroll', label: 'Payslips', icon: IconPayroll },
-    { href: '/documents', label: 'Documents', icon: IconEmployees },
-    { href: '/reports', label: 'My Reports', icon: IconReports },
+    { href: '/employee/dashboard', label: 'Dashboard', icon: IconDashboard, module: 'dashboard' },
+    { href: '/employee/profile', label: 'My Profile', icon: IconEmployees, module: 'employees' },
+    { href: '/attendance', label: 'Attendance', icon: IconAttendance, module: 'attendance' },
+    { href: '/leave', label: 'Leave', icon: IconLeave, module: 'leave' },
+    { href: '/payroll', label: 'Payslips', icon: IconPayroll, module: 'payroll' },
+    { href: '/documents', label: 'Documents', icon: IconEmployees, module: 'documents' },
+    { href: '/reports', label: 'My Reports', icon: IconReports, module: 'reports' },
   ];
+  const entitled = (module: string) => user?.planModules == null || user.planModules.includes(module);
   const navigation = user?.role === 'employee'
-    ? employeeNav
-    : [...mainNav.filter((item) => !item.permission || user?.permissions.includes(item.permission)),
+    ? employeeNav.filter((item) => !item.module || entitled(item.module))
+    : [...mainNav.filter((item) => (!item.permission || user?.permissions.includes(item.permission)) && (!item.module || entitled(item.module))),
       ...(user && ['org_admin', 'hr_manager'].includes(user.role ?? '') && user.permissions.includes('subscriptions.view')
         ? [{ href: '/subscription', label: 'Subscription', icon: IconSettings } as NavItem]
         : []),
-      ...(user?.role === 'org_admin' || user?.permissions.includes('documents.view') || user?.permissions.includes('documents.self')
+      ...(entitled('documents') && (user?.role === 'org_admin' || user?.permissions.includes('documents.view') || user?.permissions.includes('documents.self'))
         ? [{ href: '/documents', label: 'Documents', icon: IconEmployees } as NavItem]
         : [])];
 
   return (
     <>
       <aside
-        className={`fixed inset-y-0 left-0 z-40 flex flex-col bg-sidebar text-sidebar-foreground shadow-xl transition-all duration-200 md:static md:translate-x-0 ${open ? 'translate-x-0' : '-translate-x-full'} ${collapsed ? 'w-64 md:w-16' : 'w-64'}`}>
+        className={`fixed inset-y-0 left-0 z-40 flex shrink-0 flex-col bg-sidebar text-sidebar-foreground shadow-xl transition-all duration-200 md:static md:translate-x-0 ${open ? 'translate-x-0' : '-translate-x-full'} ${collapsed ? 'w-64 md:w-16' : 'w-64'}`}>
         <div className={`flex h-16 items-center gap-3 border-b border-white/10 ${collapsed ? 'justify-center px-1' : 'px-5'}`}>
           <span className={`flex h-9 w-9 items-center justify-center rounded-lg bg-brand-600 text-sm font-bold text-white shadow-sm ${collapsed ? 'md:hidden' : ''}`}>
             H
           </span>
           <div className={`min-w-0 ${collapsed ? 'md:hidden' : ''}`}>
-              <p className="truncate text-sm font-semibold tracking-tight text-white">MYR HRM</p>
+              <p className="truncate text-sm font-semibold tracking-tight text-white">People Pilot</p>
               <p className="truncate text-xs text-slate-400">{user?.organization?.name ?? 'Acme Corp.'}</p>
           </div>
           {onToggleCollapse && (
@@ -156,7 +158,7 @@ export function Sidebar({
               Company
             </p>
             <ul className="space-y-1">
-              {settingsNav.map((item) => {
+              {settingsNav.filter((item) => !item.module || entitled(item.module)).map((item) => {
                 const active = isActive(item.href);
                 const Icon = item.icon;
                 return (

@@ -32,8 +32,34 @@ describe('OriginGuard', () => {
     ).toThrow(ForbiddenException);
   });
 
-  it('allows requests without an Origin or Referer header', () => {
+  it('does not let an allowed Referer override a present untrusted Origin', () => {
+    const guard = new OriginGuard();
+    expect(() => guard.canActivate(createContext('PATCH', {
+      origin: 'https://attacker.example',
+      referer: 'http://localhost:3000/account',
+      cookie: 'access_token=opaque',
+    }))).toThrow(ForbiddenException);
+  });
+
+  it('requires a trusted Origin or Referer for refresh-cookie state changes', () => {
+    const guard = new OriginGuard();
+    expect(() => guard.canActivate(createContext('POST', { cookie: 'refresh_token=opaque' }))).toThrow(ForbiddenException);
+  });
+
+  it('allows non-cookie server-to-server requests without an Origin or Referer header', () => {
     const guard = new OriginGuard();
     expect(guard.canActivate(createContext('POST', {}))).toBe(true);
+  });
+
+  it('rejects cookie-authenticated state changes without an Origin or Referer header', () => {
+    const guard = new OriginGuard();
+    expect(() =>
+      guard.canActivate(createContext('POST', { cookie: 'access_token=opaque' })),
+    ).toThrow(ForbiddenException);
+  });
+
+  it('allows safe reads with cookies and no Origin or Referer header', () => {
+    const guard = new OriginGuard();
+    expect(guard.canActivate(createContext('GET', { cookie: 'access_token=opaque' }))).toBe(true);
   });
 });

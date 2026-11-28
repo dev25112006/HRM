@@ -40,6 +40,7 @@ docker-compose.override.yml
 # Prisma
 apps/api/prisma/migrations/*.sql.bak
 apps/api/private/attendance/
+apps/api/private/documents/
 
 # Coverage / tests
 coverage/
@@ -52,6 +53,8 @@ test-results/
 
 # Local development credentials (never commit)
 .dev-account
+/.dev-account-2
+/DEMO_SUBSCRIPTION_CREDENTIALS.local.md
 
 # Local Next.js build and verification backups
 /apps/web/.next*/
@@ -92,3 +95,9 @@ test-results/
 /apps/web/src/temp/
 /apps/web/src/app/contact/page.txt
 /apps/web/src/app/onboarding/wizard.page.txt
+
+# Protected local-only staging demo login credentials
+/.staging-demo-credentials.json
+
+# Local development credentials
+.dev-account-2

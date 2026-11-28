@@ -21,6 +21,36 @@ export class AttendanceService {
     return user.orgId;
   }
 
+  async requirements(user: JwtPayload) {
+    const orgId = this.getOrgId(user);
+    const subscription = await this.prisma.tenantSubscription.findUnique({ where: { organizationId: orgId }, include: { plan: true } });
+    if (!subscription) throw new ForbiddenException('An active organization subscription is required for attendance.');
+    const snapshot = subscription.entitlements && typeof subscription.entitlements === 'object' && !Array.isArray(subscription.entitlements)
+      ? subscription.entitlements as Record<string, unknown>
+      : (subscription.plan.entitlements ?? {}) as Record<string, unknown>;
+    const attendanceLocationRequired = typeof snapshot.attendanceLocationRequired === 'boolean'
+      ? snapshot.attendanceLocationRequired
+      : subscription.plan.key === 'enterprise';
+    return { requireImage: true, requireLocation: attendanceLocationRequired, planKey: subscription.plan.key };
+  }
+
+  private validateEvidence(dto: CheckInDto | CheckOutDto, image: UploadedFile | undefined, requireLocation: boolean) {
+    if (!image) throw new BadRequestException('Attendance photo is required. Allow camera access and capture a photo before submitting.');
+    const values = [dto.latitude, dto.longitude, dto.accuracy];
+    const provided = values.some((value) => value !== undefined) || dto.locationCapturedAt !== undefined;
+    if (requireLocation && (dto.latitude === undefined || dto.longitude === undefined || dto.accuracy === undefined || !dto.locationCapturedAt))
+      throw new BadRequestException('This plan requires a current location. Enable location access and capture your location before submitting.');
+    if (provided && (dto.latitude === undefined || dto.longitude === undefined || dto.accuracy === undefined || !dto.locationCapturedAt))
+      throw new BadRequestException('Location evidence must include valid coordinates, accuracy, and capture time.');
+    if (dto.latitude !== undefined && (!Number.isFinite(dto.latitude) || dto.latitude < -90 || dto.latitude > 90) ||
+        dto.longitude !== undefined && (!Number.isFinite(dto.longitude) || dto.longitude < -180 || dto.longitude > 180) ||
+        dto.accuracy !== undefined && (!Number.isFinite(dto.accuracy) || dto.accuracy < 0 || dto.accuracy > 100000))
+      throw new BadRequestException('Location coordinates are invalid. Capture your location again.');
+    const locationAt = dto.locationCapturedAt ? new Date(dto.locationCapturedAt) : undefined;
+    if (locationAt && (!Number.isFinite(locationAt.getTime()) || Math.abs(Date.now() - locationAt.getTime()) > 5 * 60 * 1000))
+      throw new BadRequestException('Location capture must be current; please capture again.');
+  }
+
   private async resolveEmployee(user: JwtPayload, employeeId?: string, delegatedPermission?: string) {
     const orgId = this.getOrgId(user);
     const employee = await this.prisma.employeeProfile.findFirst({
@@ -86,12 +116,8 @@ export class AttendanceService {
   }
   async checkIn(user: JwtPayload, dto: CheckInDto, image?: UploadedFile, device?: string) {
     const { orgId, employee } = await this.resolveEmployee(user, dto.employeeId, 'attendance.manage');
-    const hasLocation = dto.latitude !== undefined || dto.longitude !== undefined || dto.accuracy !== undefined;
-    if ((user.role === 'employee' || image || hasLocation) && (!image || dto.latitude === undefined || dto.longitude === undefined || dto.accuracy === undefined || !dto.locationCapturedAt)) {
-      throw new BadRequestException('Camera image and complete current location are required for this punch');
-    }
-    const locationAt = dto.locationCapturedAt ? new Date(dto.locationCapturedAt) : undefined;
-    if (locationAt && (!Number.isFinite(locationAt.getTime()) || Math.abs(Date.now() - locationAt.getTime()) > 5 * 60 * 1000)) throw new BadRequestException('Location capture must be current; please capture again');
+    const policy = await this.requirements(user);
+    this.validateEvidence(dto, image, policy.requireLocation);
     const timeZone = this.employeeTimeZone(employee);
     const date = dto.date || this.toDateOnly(new Date(), timeZone);
     const existing = await this.prisma.attendanceRecord.findUnique({
@@ -138,12 +164,8 @@ export class AttendanceService {
 
   async checkOut(user: JwtPayload, dto: CheckOutDto, image?: UploadedFile, device?: string) {
     const { orgId, employee } = await this.resolveEmployee(user, dto.employeeId, 'attendance.manage');
-    const hasLocation = dto.latitude !== undefined || dto.longitude !== undefined || dto.accuracy !== undefined;
-    if ((image || hasLocation || dto.locationCapturedAt) && (dto.latitude === undefined || dto.longitude === undefined || dto.accuracy === undefined || !dto.locationCapturedAt)) {
-      throw new BadRequestException('If location evidence is supplied, provide complete current location details');
-    }
-    const locationAt = dto.locationCapturedAt ? new Date(dto.locationCapturedAt) : undefined;
-    if (locationAt && (!Number.isFinite(locationAt.getTime()) || Math.abs(Date.now() - locationAt.getTime()) > 5 * 60 * 1000)) throw new BadRequestException('Location capture must be current; please capture again');
+    const policy = await this.requirements(user);
+    this.validateEvidence(dto, image, policy.requireLocation);
     const openRecord = await this.prisma.attendanceRecord.findFirst({
       where: { organizationId: orgId, employeeProfileId: employee.id, checkOutAt: null },
       orderBy: { date: 'desc' },
@@ -327,25 +349,23 @@ export class AttendanceService {
     const employee = canViewOrganization ? undefined : (await this.resolveEmployee(user)).employee;
     const targetDate = date || new Date().toISOString().slice(0, 10);
     const dateValue = new Date(`${targetDate}T00:00:00Z`);
-    const records = await this.prisma.attendanceRecord.findMany({
-      where: {
-        organizationId: orgId,
-        date: dateValue,
-        ...(employee ? { employeeProfileId: employee.id } : {}),
-      },
-    });
-    const totalEmployees = employee
-      ? 1
-      : await this.prisma.employeeProfile.count({ where: { organizationId: orgId, deletedAt: null } });
-    const checkedInCount = records.filter((record) => record.checkInAt !== null).length;
-    const counts = records.reduce((acc, record) => {
-      acc[record.status] = (acc[record.status] || 0) + 1;
-      return acc;
-    }, {} as Record<string, number>);
+    const where: Prisma.AttendanceRecordWhereInput = {
+      organizationId: orgId,
+      date: dateValue,
+      ...(employee ? { employeeProfileId: employee.id } : {}),
+    };
+    const [groupedCounts, checkedInCount, totalEmployees] = await Promise.all([
+      this.prisma.attendanceRecord.groupBy({ by: ['status'], where, _count: { _all: true } }),
+      this.prisma.attendanceRecord.count({ where: { ...where, checkInAt: { not: null } } }),
+      employee
+        ? Promise.resolve(1)
+        : this.prisma.employeeProfile.count({ where: { organizationId: orgId, deletedAt: null } }),
+    ]);
+    const counts = Object.fromEntries(groupedCounts.map((record) => [record.status, record._count._all]));
     return {
       date: targetDate,
       totalEmployees,
-      totalRecords: records.length,
+      totalRecords: groupedCounts.reduce((sum, record) => sum + record._count._all, 0),
       present: counts.PRESENT || 0,
       late: counts.LATE || 0,
       absent: counts.ABSENT || 0,

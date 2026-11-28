@@ -33,7 +33,7 @@ describe('PayU payment verification', () => {
   function callback(status = 'success') {
     const fields: Record<string, string> = {
       key: 'test-merchant-key', txnid: '0123456789abcdef01234567', amount: '125.00',
-      productinfo: 'MYR HRM Acme', firstname: 'Dev', lastname: 'User', email: 'dev@example.test',
+      productinfo: 'People Pilot Acme', firstname: 'Dev', lastname: 'User', email: 'dev@example.test',
       status, udf1: 'order-1', udf2: '', udf3: '', udf4: '', udf5: '',
     };
     fields.hash = payuResponseHash(fields, 'test-merchant-salt');

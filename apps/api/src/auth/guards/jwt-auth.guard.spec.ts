@@ -35,17 +35,32 @@ describe('JwtAuthGuard', () => {
     await expect(guard.canActivate(ctx)).resolves.toBe(true);
   });
 
+  it('rejects an unauthenticated request before querying session data', async () => {
+    const prisma = {
+      user: { findFirst: jest.fn() },
+      session: { findFirst: jest.fn() },
+      organizationMembership: { findFirst: jest.fn() },
+    };
+    const guard = buildGuard(false, prisma);
+    const ctx = createContext();
+
+    await expect(guard.canActivate(ctx)).rejects.toBeInstanceOf(UnauthorizedException);
+    expect(prisma.user.findFirst).not.toHaveBeenCalled();
+    expect(prisma.session.findFirst).not.toHaveBeenCalled();
+  });
+
   it('authorizes a request with a valid access token', async () => {
     process.env.JWT_SECRET = JWT_SECRET;
     const prisma = {
       user: { findFirst: jest.fn().mockResolvedValue({ id: 'u', platformRole: null }) },
+      session: { findFirst: jest.fn().mockResolvedValue({ id: 'session-1' }) },
       organizationMembership: {
-        findFirst: jest.fn().mockResolvedValue({ id: 'membership-1', isActive: true }),
+        findFirst: jest.fn().mockResolvedValue({ role: { key: 'org_admin', scope: 'ORGANIZATION', permissions: [{ permission: { key: 'employees.view' } }] } }),
       },
     };
     const guard = buildGuard(false, prisma);
     const ctx = createContext(
-      signJwt({ sub: 'u', email: 'a@b.c', orgId: 'o', role: 'admin', permissions: [] }, JWT_SECRET, 60),
+      signJwt({ sub: 'u', email: 'a@b.c', orgId: 'o', role: 'admin', permissions: [], sid: 'session-1' }, JWT_SECRET, 60),
     );
     await expect(guard.canActivate(ctx)).resolves.toBe(true);
     expect((ctx as any)._request.user).toBeDefined();
@@ -56,15 +71,74 @@ describe('JwtAuthGuard', () => {
         isActive: true,
         organization: { status: 'ACTIVE' },
       },
+      select: {
+        role: {
+          select: {
+            key: true,
+              scope: true,
+            permissions: { select: { permission: { select: { key: true } } } },
+          },
+        },
+      },
     });
+    expect((ctx as any)._request.user).toMatchObject({ role: 'org_admin', permissions: ['employees.view'] });
     expect(prisma.user.findFirst).toHaveBeenCalledWith({
       where: { id: 'u', isActive: true, deletedAt: null },
       select: {
         id: true,
         mustChangePassword: true,
-        platformRole: { select: { scope: true } },
+        platformRole: {
+          select: {
+            key: true,
+            scope: true,
+            permissions: { select: { permission: { select: { key: true } } } },
+          },
+        },
       },
     });
+  });
+
+  it('uses current tenant role grants instead of stale permissions embedded in the access token', async () => {
+    process.env.JWT_SECRET = JWT_SECRET;
+    const prisma = {
+      user: { findFirst: jest.fn().mockResolvedValue({ id: 'u', platformRole: null }) },
+      session: { findFirst: jest.fn().mockResolvedValue({ id: 'session-1' }) },
+      organizationMembership: {
+        findFirst: jest.fn().mockResolvedValue({ role: { key: 'employee', scope: 'ORGANIZATION', permissions: [{ permission: { key: 'employees.view' } }] } }),
+      },
+    };
+    const guard = buildGuard(false, prisma);
+    const ctx = createContext(signJwt(
+      { sub: 'u', email: 'a@b.c', orgId: 'o', role: 'org_admin', permissions: ['employees.view', 'employees.update', 'payroll.view'], sid: 'session-1' },
+      JWT_SECRET,
+      60,
+    ));
+
+    await expect(guard.canActivate(ctx)).resolves.toBe(true);
+    expect((ctx as any)._request.user).toMatchObject({ role: 'employee', permissions: ['employees.view'] });
+  });
+
+  it('uses the current platform role instead of a stale role claim', async () => {
+    process.env.JWT_SECRET = JWT_SECRET;
+    const prisma = {
+      user: {
+        findFirst: jest.fn().mockResolvedValue({
+          id: 'u',
+          platformRole: { key: 'platform_auditor', scope: 'PLATFORM', permissions: [{ permission: { key: 'platform.tenants.view' } }] },
+        }),
+      },
+      session: { findFirst: jest.fn().mockResolvedValue({ id: 'session-1' }) },
+      organizationMembership: { findFirst: jest.fn() },
+    };
+    const guard = buildGuard(false, prisma);
+    const ctx = createContext(signJwt(
+      { sub: 'u', email: 'a@b.c', orgId: null, role: 'platform_admin', permissions: [], sid: 'session-1' },
+      JWT_SECRET,
+      60,
+    ));
+
+    await expect(guard.canActivate(ctx)).resolves.toBe(true);
+    expect((ctx as any)._request.user).toMatchObject({ role: 'platform_auditor', permissions: ['platform.tenants.view'] });
   });
 
   it('rejects a token whose backing session has been revoked', async () => {
@@ -80,17 +154,33 @@ describe('JwtAuthGuard', () => {
     expect(prisma.session.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ id: 'session-1', userId: 'u', revokedAt: null }) }));
   });
 
+  it('rejects signed access tokens without a session id instead of skipping revocation checks', async () => {
+    process.env.JWT_SECRET = JWT_SECRET;
+    const prisma = {
+      user: { findFirst: jest.fn() },
+      session: { findFirst: jest.fn() },
+      organizationMembership: { findFirst: jest.fn() },
+    };
+    const guard = buildGuard(false, prisma);
+    const ctx = createContext(signJwt({ sub: 'u', email: 'a@b.c', orgId: 'o', role: 'admin', permissions: [] }, JWT_SECRET, 60));
+
+    await expect(guard.canActivate(ctx)).rejects.toThrow('Invalid session token');
+    expect(prisma.session.findFirst).not.toHaveBeenCalled();
+    expect(prisma.organizationMembership.findFirst).not.toHaveBeenCalled();
+  });
+
   it('rejects an inactive organization membership', async () => {
     process.env.JWT_SECRET = JWT_SECRET;
     const prisma = {
       user: { findFirst: jest.fn().mockResolvedValue({ id: 'u', platformRole: null }) },
+      session: { findFirst: jest.fn().mockResolvedValue({ id: 'session-1' }) },
       organizationMembership: {
         findFirst: jest.fn().mockResolvedValue(null),
       },
     };
     const guard = buildGuard(false, prisma);
     const ctx = createContext(
-      signJwt({ sub: 'u', email: 'a@b.c', orgId: 'o', role: 'admin', permissions: [] }, JWT_SECRET, 60),
+      signJwt({ sub: 'u', email: 'a@b.c', orgId: 'o', role: 'admin', permissions: [], sid: 'session-1' }, JWT_SECRET, 60),
     );
     await expect(guard.canActivate(ctx)).rejects.toThrow(UnauthorizedException);
   });
@@ -99,10 +189,11 @@ describe('JwtAuthGuard', () => {
     process.env.JWT_SECRET = JWT_SECRET;
     const prisma = {
       user: { findFirst: jest.fn().mockResolvedValue(null) },
+      session: { findFirst: jest.fn().mockResolvedValue({ id: 'session-1' }) },
       organizationMembership: { findFirst: jest.fn() },
     };
     const guard = buildGuard(false, prisma);
-    const ctx = createContext(signJwt({ sub: 'u', email: 'a@b.c', orgId: 'o', role: 'admin', permissions: [] }, JWT_SECRET, 60));
+    const ctx = createContext(signJwt({ sub: 'u', email: 'a@b.c', orgId: 'o', role: 'admin', permissions: [], sid: 'session-1' }, JWT_SECRET, 60));
     await expect(guard.canActivate(ctx)).rejects.toThrow(UnauthorizedException);
     expect(prisma.organizationMembership.findFirst).not.toHaveBeenCalled();
   });
@@ -111,10 +202,11 @@ describe('JwtAuthGuard', () => {
     process.env.JWT_SECRET = JWT_SECRET;
     const prisma = {
       user: { findFirst: jest.fn().mockResolvedValue({ id: 'u', mustChangePassword: true, platformRole: null }) },
+      session: { findFirst: jest.fn().mockResolvedValue({ id: 'session-1' }) },
       organizationMembership: { findFirst: jest.fn() },
     };
     const guard = buildGuard(false, prisma);
-    const ctx = createContext(signJwt({ sub: 'u', email: 'a@b.c', orgId: 'o', role: 'org_admin', permissions: [] }, JWT_SECRET, 60));
+    const ctx = createContext(signJwt({ sub: 'u', email: 'a@b.c', orgId: 'o', role: 'org_admin', permissions: [], sid: 'session-1' }, JWT_SECRET, 60));
     await expect(guard.canActivate(ctx)).rejects.toThrow('PASSWORD_CHANGE_REQUIRED');
     expect(prisma.organizationMembership.findFirst).not.toHaveBeenCalled();
   });

@@ -28,7 +28,8 @@
     ".next-production/types/**/*.ts",
     "next-env.d.ts",
     "src/**/*.ts",
-    "src/**/*.tsx"
+    "src/**/*.tsx",
+    ".next-development/types/**/*.ts"
   ],
   "exclude": [
     "node_modules"

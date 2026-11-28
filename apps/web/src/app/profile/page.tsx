@@ -107,7 +107,7 @@ export default function ProfilePage() {
   if (!user || !personal) return <section className="rounded-2xl border border-border bg-card p-6"><h1 className="text-2xl font-bold">My Profile</h1><p role="alert" className="mt-3 text-sm text-red-700">{error || 'Profile unavailable.'}</p><button type="button" onClick={() => void load()} className="mt-4 rounded-lg border border-border px-3 py-2 text-sm">Retry</button></section>;
 
   const fullName = `${personal.firstName} ${personal.lastName}`.trim();
-  return <div className="mx-auto max-w-5xl space-y-6">
+  return <div className="w-full min-w-0 space-y-6">
     <header className="flex flex-wrap items-end justify-between gap-3"><div><p className="text-sm font-medium text-indigo-600">{user.role?.replaceAll('_', ' ') ?? 'Member'} profile</p><h1 className="mt-1 text-2xl font-bold tracking-tight">My Profile</h1><p className="mt-1 text-sm text-muted-foreground">Personal details are editable; employment and organization details remain read-only.</p></div>{!editing && <button type="button" onClick={() => { setNotice(''); setError(''); setEditing(true); }} className="rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-indigo-700">Edit profile</button>}</header>
     {notice && <p role="status" className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800">{notice}</p>}
     {error && <p role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">{error}</p>}

@@ -10,8 +10,8 @@ import { CreateDocumentTypeDto, DocumentCategory, EmployeeDocumentQueryDto, Revi
 type Db = PrismaService | Prisma.TransactionClient;
 type MemberRow = { roleKey: string; permissions: string[] };
 type EmployeeRow = { id: string; employeeId: string; userId: string; organizationId: string; firstName: string; lastName: string; email: string; departmentId: string | null; departmentName: string | null; designationId: string | null; designationName: string | null; employmentType: string };
-type TypeRow = { id: string; key: string; name: string; category: DocumentCategory; description: string | null; isSensitive: boolean; employeeCanUpload: boolean; requiresExpiry: boolean; isActive: boolean; isRequired: boolean };
-type VersionRow = { documentId: string; documentTypeId: string; versionId: string; version: number; status: string; originalFilename: string; mimeType: string; fileSize: number; expiryDate: Date | null; uploadedAt: Date; uploaderFirstName: string; uploaderLastName: string; reviewerRemarks: string | null };
+type TypeRow = { employeeProfileId?: string; id: string; key: string; name: string; category: DocumentCategory; description: string | null; isSensitive: boolean; employeeCanUpload: boolean; requiresExpiry: boolean; isActive: boolean; isRequired: boolean };
+type VersionRow = { employeeProfileId?: string; documentId: string; documentTypeId: string; versionId: string; version: number; status: string; originalFilename: string; mimeType: string; fileSize: number; expiryDate: Date | null; uploadedAt: Date; uploaderFirstName: string; uploaderLastName: string; reviewerRemarks: string | null };
 type UploadContext = { id: string; employeeProfileId: string; documentTypeId: string; currentVersionNumber: number; currentStatus: string | null };
 
 const DEFAULT_TYPES: Array<{ key: string; name: string; category: DocumentCategory; sensitive?: boolean; employeeUpload?: boolean; requiresExpiry?: boolean }> = [
@@ -134,6 +134,10 @@ export class DocumentsService {
 
   private async profile(employee: EmployeeRow, includeSensitive: boolean) {
     const [types, versions] = await Promise.all([this.typesFor(employee), this.currentVersions(employee)]);
+    return this.buildProfile(employee, types, versions, includeSensitive);
+  }
+
+  private buildProfile(employee: EmployeeRow, types: TypeRow[], versions: VersionRow[], includeSensitive: boolean) {
     const byType = new Map(versions.map((version) => [version.documentTypeId, version]));
     const visibleTypes = types.filter((type) => includeSensitive || !type.isSensitive);
     const documents = visibleTypes.map((type) => {
@@ -169,6 +173,55 @@ export class DocumentsService {
     };
   }
 
+  private async profilesForEmployees(employees: EmployeeRow[], includeSensitive: boolean) {
+    if (employees.length === 0) return [];
+    const firstEmployee = employees[0];
+    if (!firstEmployee) return [];
+    const employeeIds = Prisma.join(employees.map((employee) => Prisma.sql`${employee.id}`));
+    const organizationId = firstEmployee.organizationId;
+    const [typeRows, versionRows] = await Promise.all([
+      this.query<TypeRow>(this.prisma, Prisma.sql`
+        SELECT ep."id" AS "employeeProfileId", dt."id", dt."key", dt."name", dt."category"::text AS "category", dt."description", dt."isSensitive", dt."employeeCanUpload", dt."requiresExpiry", dt."isActive",
+          COALESCE(BOOL_OR(dr."isRequired"), FALSE) AS "isRequired"
+        FROM "EmployeeProfile" ep
+        JOIN "DocumentType" dt ON dt."organizationId" = ep."organizationId" AND dt."isActive" = TRUE
+        LEFT JOIN "DocumentRequirement" dr ON dr."organizationId" = dt."organizationId" AND dr."documentTypeId" = dt."id"
+          AND (dr."departmentId" IS NULL OR dr."departmentId" = ep."departmentId")
+          AND (dr."designationId" IS NULL OR dr."designationId" = ep."designationId")
+          AND (dr."employmentType" IS NULL OR dr."employmentType"::text = ep."employmentType"::text)
+          AND (dr."onboardingStage" IS NULL OR dr."onboardingStage" = 'onboarding')
+        WHERE ep."organizationId" = ${organizationId} AND ep."id" IN (${employeeIds}) AND ep."deletedAt" IS NULL
+        GROUP BY ep."id", dt."id" ORDER BY dt."category", dt."name"`),
+      this.query<VersionRow>(this.prisma, Prisma.sql`
+        SELECT d."employeeProfileId", d."id" AS "documentId", d."documentTypeId", v."id" AS "versionId", v."version", v."status"::text AS "status", v."originalFilename", v."mimeType", v."fileSize", v."expiryDate", v."createdAt" AS "uploadedAt",
+          u."firstName" AS "uploaderFirstName", u."lastName" AS "uploaderLastName",
+          (SELECT rv."remarks" FROM "DocumentReview" rv WHERE rv."documentVersionId" = v."id" ORDER BY rv."createdAt" DESC LIMIT 1) AS "reviewerRemarks"
+        FROM "EmployeeDocument" d JOIN "DocumentVersion" v ON v."employeeDocumentId" = d."id" AND v."version" = d."currentVersionNumber"
+        JOIN "User" u ON u."id" = v."uploadedById"
+        WHERE d."organizationId" = ${organizationId} AND d."employeeProfileId" IN (${employeeIds})`),
+    ]);
+    const typesByEmployee = new Map<string, TypeRow[]>();
+    for (const type of typeRows) {
+      if (!type.employeeProfileId) continue;
+      const employeeTypes = typesByEmployee.get(type.employeeProfileId) ?? [];
+      employeeTypes.push(type);
+      typesByEmployee.set(type.employeeProfileId, employeeTypes);
+    }
+    const versionsByEmployee = new Map<string, VersionRow[]>();
+    for (const version of versionRows) {
+      if (!version.employeeProfileId) continue;
+      const employeeVersions = versionsByEmployee.get(version.employeeProfileId) ?? [];
+      employeeVersions.push(version);
+      versionsByEmployee.set(version.employeeProfileId, employeeVersions);
+    }
+    return employees.map((employee) => this.buildProfile(
+      employee,
+      typesByEmployee.get(employee.id) ?? [],
+      versionsByEmployee.get(employee.id) ?? [],
+      includeSensitive,
+    ));
+  }
+
   async getOwnProfile(user: JwtPayload) {
     await this.authorize(user, 'documents.self');
     const employee = await this.employee(user);
@@ -189,7 +242,7 @@ export class DocumentsService {
     const filters = search ? Prisma.sql`AND (ep."employeeId" ILIKE ${`%${search}%`} OR u."firstName" ILIKE ${`%${search}%`} OR u."lastName" ILIKE ${`%${search}%`} OR u."email" ILIKE ${`%${search}%`} OR COALESCE(d."name", '') ILIKE ${`%${search}%`})` : Prisma.empty;
     const totalRows = await this.query<{ total: bigint }>(this.prisma, Prisma.sql`SELECT COUNT(*)::bigint AS total FROM "EmployeeProfile" ep JOIN "User" u ON u."id" = ep."userId" LEFT JOIN "Department" d ON d."id" = ep."departmentId" AND d."organizationId" = ep."organizationId" WHERE ep."organizationId" = ${access.organizationId} AND ep."deletedAt" IS NULL ${filters}`);
     const employees = await this.query<EmployeeRow>(this.prisma, Prisma.sql`SELECT ep."id", ep."employeeId", ep."userId", ep."organizationId", u."firstName", u."lastName", u."email", ep."departmentId", d."name" AS "departmentName", ep."designationId", g."name" AS "designationName", ep."employmentType"::text AS "employmentType" FROM "EmployeeProfile" ep JOIN "User" u ON u."id" = ep."userId" LEFT JOIN "Department" d ON d."id" = ep."departmentId" AND d."organizationId" = ep."organizationId" LEFT JOIN "Designation" g ON g."id" = ep."designationId" AND g."organizationId" = ep."organizationId" WHERE ep."organizationId" = ${access.organizationId} AND ep."deletedAt" IS NULL ${filters} ORDER BY u."lastName", u."firstName", ep."employeeId" LIMIT ${limit} OFFSET ${(page - 1) * limit}`);
-    const profiles = await Promise.all(employees.map((employee) => this.profile(employee, access.roleKey === 'org_admin' || access.permissions.includes('documents.sensitive.view'))));
+    const profiles = await this.profilesForEmployees(employees, access.roleKey === 'org_admin' || access.permissions.includes('documents.sensitive.view'));
     const filtered = query.completion && query.completion !== 'all' ? profiles.filter((profile) => query.completion === 'complete' ? profile.completion.missingMandatoryCount === 0 : profile.completion.missingMandatoryCount > 0) : profiles;
     return { items: filtered, page, limit, total: Number(totalRows[0]?.total ?? 0), pages: Math.ceil(Number(totalRows[0]?.total ?? 0) / limit) };
   }

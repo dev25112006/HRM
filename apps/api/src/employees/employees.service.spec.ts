@@ -101,7 +101,7 @@ describe('EmployeesService', () => {
       providers: [
         EmployeesService,
         { provide: PrismaService, useValue: prisma },
-        { provide: PlanEntitlementService, useValue: { enforceEmployeeLimit: jest.fn().mockResolvedValue(undefined) } },
+        { provide: PlanEntitlementService, useValue: { countBillableUsers: jest.fn().mockResolvedValue(0), enforceRegisteredUserLimit: jest.fn().mockResolvedValue(undefined), enforceEmployeeLimit: jest.fn().mockResolvedValue(undefined) } },
       ],
     }).compile();
 
@@ -113,7 +113,7 @@ describe('EmployeesService', () => {
 
     expect(prisma.user.create).toHaveBeenCalled();
     expect(prisma.employeeProfile.create).toHaveBeenCalled();
-    expect(prisma.employeeProfile.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ organizationId: 'org-1', employeeId: 'EMP-0001' }) }));
+    expect(prisma.employeeProfile.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ organizationId: 'org-1', employeeId: 'EMP-0002' }) }));
     expect(prisma.organizationMembership.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ userId: 'new-user', organizationId: 'org-1', roleId: 'role-employee' }) }));
     expect(prisma.organizationInvitation.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ organizationId: 'org-1', email: 'john@example.com', roleId: 'role-employee', status: 'PENDING' }) }));
     expect(prisma.employmentRecord.create).toHaveBeenCalledWith(

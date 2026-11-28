@@ -1,13 +1,11 @@
 import { Injectable, BadRequestException, ForbiddenException } from '@nestjs/common';
 import { EmploymentType } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
-import { PlanEntitlementService } from './plan-entitlement.service';
 
 @Injectable()
 export class EmployeeManualService {
   constructor(
     private readonly prisma: PrismaService,
-    private readonly planEntitlementService: PlanEntitlementService,
   ) {}
 
   async createEmployee(userId: string, data: {
@@ -29,14 +27,6 @@ export class EmployeeManualService {
       where: { userId, organizationId, isActive: true },
     });
     if (!membership) throw new ForbiddenException('Not a member of this organization');
-
-    // Check plan employee limit
-    const { withinLimit } = await this.planEntitlementService.checkPlanLimit(
-      organizationId,
-      (await this.prisma.employeeProfile.count({ where: { organizationId } })) + 1,
-      'starter',
-    );
-    if (!withinLimit) throw new BadRequestException('Employee limit exceeded for your plan');
 
     // Check if employee with same email already exists
     const existingEmployee = await this.prisma.employeeProfile.findFirst({

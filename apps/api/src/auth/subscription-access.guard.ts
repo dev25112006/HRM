@@ -1,6 +1,7 @@
 import { CanActivate, ExecutionContext, ForbiddenException, Injectable } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { getSubscriptionLifecycle } from './subscription-lifecycle';
+import { PLAN_MODULES } from '../platform/plan-configuration';
 
 @Injectable()
 export class SubscriptionAccessGuard implements CanActivate {
@@ -30,25 +31,32 @@ export class SubscriptionAccessGuard implements CanActivate {
       throw new ForbiddenException({ code: 'SUBSCRIPTION_RESTRICTED', status: lifecycle.effectiveStatus, renewalRequired: lifecycle.renewalRequired, intentionallyPaused: lifecycle.intentionallyPaused, message: 'This organization subscription does not currently allow workspace access.' });
     }
 
-    const moduleByPath: Array<[string, string[]]> = [
-      ['/employees', ['employee-management', 'employees']],
-      ['/attendance', ['attendance']],
-      ['/leave', ['leave', 'leave-basic']],
-      ['/recruitment', ['recruitment']],
-      ['/payroll', ['payroll', 'payroll-basic']],
-      ['/vendors', ['vendors']],
-      ['/reports', ['reports', 'advanced-analytics']],
-      ['/settings', ['settings']],
-    ];
-    const features = moduleByPath.find(([prefix]) => path === prefix || path.startsWith(`${prefix}/`))?.[1];
-    if (features) {
+    const module = PLAN_MODULES.find(({ routes }) => routes.some((prefix) => path === prefix || path.startsWith(`${prefix}/`)));
+    const featureGroups: string[][] = module ? [[module.key, ...module.aliases]] : [];
+    if (path.startsWith('/reports/')) {
+      featureGroups.push(['reports']);
+      if (path === '/reports/overview') featureGroups.push(['advanced-analytics']);
+      if (path === '/reports/documents') featureGroups.push(['documents']);
+      if (path === '/reports/vendors') featureGroups.push(['vendors']);
+      if (path === '/reports/export') {
+        const section = String(request.query?.section ?? '');
+        if (section === 'overview' || section === 'workforce') featureGroups.push(['advanced-analytics']);
+        if (section === 'documents') featureGroups.push(['documents']);
+        if (section === 'vendors') featureGroups.push(['vendors']);
+      }
+    }
+    if (featureGroups.length) {
       const raw = subscription.entitlements ?? subscription.plan.entitlements;
       const entitlements = raw && typeof raw === 'object' && !Array.isArray(raw)
         ? raw as Record<string, unknown>
         : {};
       const modules = entitlements.modules;
-      if (Array.isArray(modules) && modules.every((value) => typeof value === 'string') && !features.some((feature) => modules.includes(feature))) {
-        throw new ForbiddenException({ code: 'PLAN_FEATURE_UNAVAILABLE', message: 'This feature is not included in the organization plan.' });
+      if (Array.isArray(modules) && modules.every((value) => typeof value === 'string')) {
+        const unavailable = featureGroups.find((group) => !group.some((feature) => modules.includes(feature)));
+        if (unavailable) {
+          const feature = unavailable[0]!;
+          throw new ForbiddenException({ code: 'PLAN_FEATURE_UNAVAILABLE', feature, message: `${feature} is not included in the organization plan.` });
+        }
       }
     }
     return true;

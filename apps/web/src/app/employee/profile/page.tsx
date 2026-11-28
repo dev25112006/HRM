@@ -52,7 +52,7 @@ export default function EmployeeProfilePage() {
     ['Employee ID', profile.employeeId], ['Department', profile.department?.name ?? 'Not assigned'], ['Designation', profile.designation?.name ?? 'Not assigned'],
     ['Reporting manager', managerName], ['Joining date', new Date(profile.hireDate).toLocaleDateString()], ['Employment type', profile.employmentType.replaceAll('_', ' ')], ['Employment status', profile.employmentStatus.replaceAll('_', ' ')],
   ];
-  return <section className="mx-auto max-w-5xl space-y-6">
+  return <section className="w-full min-w-0 space-y-6">
     <header className="flex flex-wrap items-end justify-between gap-3"><div><p className="text-sm text-indigo-600">Employee ID {profile.employeeId}</p><h1 className="text-2xl font-bold">My Profile</h1><p className="mt-1 text-sm text-muted-foreground">Edit your personal details. Employment information is managed by HR.</p></div>{!editing && <button type="button" onClick={() => { setNotice(''); setError(''); setEditing(true); }} className="rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-indigo-700">Edit profile</button>}</header>
     {notice && <p role="status" className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800">{notice}</p>}{error && <p role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">{error}</p>}
     <form onSubmit={(event) => void save(event)} className="space-y-5">

@@ -13,6 +13,7 @@
     "format:check": "prettier --check .",
     "db:up": "docker compose up -d postgres",
     "db:down": "docker compose down",
+    "db:validate": "pnpm --filter @hrm/api prisma:validate",
     "db:migrate:dev": "pnpm --filter @hrm/api prisma:migrate",
     "db:migrate:status": "pnpm --filter @hrm/api prisma:migrate:status",
     "db:migrate:deploy": "pnpm --filter @hrm/api prisma:migrate:deploy",
@@ -22,11 +23,24 @@
     "prettier": "^3.3.3"
   },
   "engines": {
-    "node": ">=20.0.0",
-    "pnpm": ">=9.0.0"
+    "node": ">=24.22.1 <25",
+    "pnpm": ">=10.5.2 <11"
   },
   "packageManager": "pnpm@10.5.2",
   "pnpm": {
-    "onlyBuiltDependencies": ["prisma", "@prisma/client", "@prisma/engines", "unrs-resolver"]
+    "onlyBuiltDependencies": [
+      "prisma",
+      "@prisma/client",
+      "@prisma/engines",
+      "unrs-resolver"
+    ],
+    "overrides": {
+      "postcss": "8.5.31",
+      "multer": "2.5.0",
+      "deepmerge-ts": "8.0.2",
+      "effect": "3.22.1",
+      "@nestjs/cli>glob": "14.0.2",
+      "@typescript-eslint/typescript-estree>minimatch": "11.0.1"
+    }
   }
 }

@@ -32,7 +32,7 @@ export default function FirstLoginPasswordPage() {
 
   return <main className="mx-auto max-w-lg px-4 py-12 sm:py-20">
     <form onSubmit={submit} className="space-y-5 rounded-2xl border border-border bg-card p-6 shadow-sm sm:p-8">
-      <div><p className="text-sm font-semibold text-primary">MYR HRM</p><h1 className="mt-3 text-2xl font-semibold tracking-tight">Set a new password</h1><p className="mt-2 text-sm text-muted-foreground">For account security, change your temporary password before continuing to your workspace.</p></div>
+      <div><p className="text-sm font-semibold text-primary">People Pilot</p><h1 className="mt-3 text-2xl font-semibold tracking-tight">Set a new password</h1><p className="mt-2 text-sm text-muted-foreground">For account security, change your temporary password before continuing to your workspace.</p></div>
       {error && <p role="alert" className="rounded-lg border border-danger/30 bg-muted p-3 text-sm">{error}</p>}
       <label className="block text-sm font-medium">Temporary password<input required autoComplete="current-password" type="password" value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} className="mt-1.5 w-full rounded-lg border border-border bg-background px-3 py-2.5" /></label>
       <label className="block text-sm font-medium">New password<input required minLength={12} autoComplete="new-password" type="password" value={password} onChange={(event) => setPassword(event.target.value)} className="mt-1.5 w-full rounded-lg border border-border bg-background px-3 py-2.5" /><span className="mt-1 block text-xs text-muted-foreground">Use at least 12 characters.</span></label>

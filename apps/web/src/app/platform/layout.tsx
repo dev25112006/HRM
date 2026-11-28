@@ -89,7 +89,7 @@ export default function PlatformLayout({ children }: { children: React.ReactNode
       <div className="flex h-full flex-col bg-navy-900 text-slate-200">
       <div className={`flex h-16 items-center ${collapsed ? 'justify-center px-2 lg:px-0' : 'justify-between px-5'}`}>
         <div className={collapsed ? 'lg:hidden' : ''}>
-          <p className="text-sm font-semibold text-white">MYR HRM</p>
+          <p className="text-sm font-semibold text-white">People Pilot</p>
           <p className="text-xs text-slate-400">Platform Administration</p>
         </div>
         <span className={`hidden h-9 w-9 items-center justify-center rounded-lg bg-blue-600 font-bold text-white ${collapsed ? 'lg:flex' : ''}`} aria-hidden="true">M</span>
@@ -153,8 +153,8 @@ export default function PlatformLayout({ children }: { children: React.ReactNode
               </div>
             </div>
           </header>
-          <main className="flex-1 px-4 py-6 sm:px-6 lg:px-8">
-            <div className="mx-auto w-full max-w-7xl">{children}</div>
+          <main className="min-w-0 flex-1 px-4 py-6 sm:px-5 lg:px-6">
+            <div className="w-full min-w-0">{children}</div>
           </main>
         </div>
       </div>

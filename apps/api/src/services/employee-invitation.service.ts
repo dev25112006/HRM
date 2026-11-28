@@ -34,6 +34,7 @@ export class EmployeeInvitationService {
     });
     if (existingInvitation) throw new BadRequestException('A pending invitation already exists for this email');
 
+
     // Get or create role
     let targetRole = await this.prisma.role.findFirst({ where: { organizationId, key: role || 'employee' } });
     if (!targetRole) {
@@ -46,16 +47,14 @@ export class EmployeeInvitationService {
     const tokenHash = sha256(rawToken);
     const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000); // 30 days
 
-    const invitation = await this.prisma.organizationInvitation.create({
-      data: {
-        organizationId,
-        email,
-        roleId: targetRole.id,
-        tokenHash,
-        expiresAt,
-        invitedById: userId,
-        status: 'PENDING',
-      },
+    const invitation = await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT "id" FROM "Organization" WHERE "id" = ${organizationId} FOR UPDATE`;
+      const [registeredUsers, reservedInvitations] = await Promise.all([
+        this.planEntitlementService.countBillableUsers(tx, organizationId),
+        tx.organizationInvitation.count({ where: { organizationId, status: 'PENDING', expiresAt: { gt: new Date() } } }),
+      ]);
+      await this.planEntitlementService.enforceRegisteredUserLimit(tx, organizationId, registeredUsers + reservedInvitations + 1);
+      return tx.organizationInvitation.create({ data: { organizationId, email, roleId: targetRole.id, tokenHash, expiresAt, invitedById: userId, status: 'PENDING' } });
     });
 
     return { invitation, rawToken, message: 'Invitation sent successfully' };
@@ -74,33 +73,19 @@ export class EmployeeInvitationService {
 
     // Create user
     const hashedPassword = hashPassword(password);
-    const user = await this.prisma.user.create({
-      data: {
-        email: invitation.email,
-        passwordHash: hashedPassword,
-        firstName: 'New',
-        lastName: 'Employee',
-        isActive: true,
-      },
+    const result = await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT "id" FROM "Organization" WHERE "id" = ${invitation.organizationId} FOR UPDATE`;
+      const [registeredUsers, reservedInvitations] = await Promise.all([
+        this.planEntitlementService.countBillableUsers(tx, invitation.organizationId),
+        tx.organizationInvitation.count({ where: { organizationId: invitation.organizationId, status: 'PENDING', expiresAt: { gt: new Date() } } }),
+      ]);
+      await this.planEntitlementService.enforceRegisteredUserLimit(tx, invitation.organizationId, Math.max(registeredUsers + 1, registeredUsers + reservedInvitations));
+      const user = await tx.user.create({ data: { email: invitation.email, passwordHash: hashedPassword, firstName: 'New', lastName: 'Employee', isActive: true } });
+      const membership = await tx.organizationMembership.create({ data: { userId: user.id, organizationId: invitation.organizationId, roleId: invitation.roleId ?? undefined, isActive: true, joinedAt: new Date() } });
+      await tx.organizationInvitation.update({ where: { id: invitation.id }, data: { status: 'REDEEMED', redeemedAt: new Date() } });
+      return { user, membership };
     });
 
-    // Create organization membership
-    const membership = await this.prisma.organizationMembership.create({
-      data: {
-        userId: user.id,
-        organizationId: invitation.organizationId,
-        roleId: invitation.roleId ?? undefined,
-        isActive: true,
-        joinedAt: new Date(),
-      },
-    });
-
-    // Revoke the invitation
-    await this.prisma.organizationInvitation.update({
-      where: { id: invitation.id },
-      data: { status: 'REDEEMED', redeemedAt: new Date() },
-    });
-
-    return { user, membership, message: 'Account created and invitation accepted' };
+    return { ...result, message: 'Account created and invitation accepted' };
   }
 }

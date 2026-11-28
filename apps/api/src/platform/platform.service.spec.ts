@@ -3,6 +3,7 @@ import { PlatformService } from './platform.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { PlanEntitlementService } from './plan-entitlement.service';
 import { CommerceService } from '../commerce/commerce.service';
+import { PLAN_MODULES } from './plan-configuration';
 
 describe('PlatformService', () => {
   let service: PlatformService;
@@ -21,6 +22,7 @@ describe('PlatformService', () => {
         update: jest.fn(),
       },
       organization: {
+        count: jest.fn(),
         findMany: jest.fn(),
         findUnique: jest.fn(),
         findFirst: jest.fn(),
@@ -32,6 +34,7 @@ describe('PlatformService', () => {
       organizationInvitation: {
         findUnique: jest.fn(),
         findFirst: jest.fn(),
+        count: jest.fn().mockResolvedValue(0),
         create: jest.fn(),
         update: jest.fn(),
         findMany: jest.fn(),
@@ -49,12 +52,14 @@ describe('PlatformService', () => {
         create: jest.fn(),
         update: jest.fn(),
       },
+      product: { findFirst: jest.fn() },
       tenantSubscription: {
         findUnique: jest.fn(),
         upsert: jest.fn(),
         update: jest.fn(),
       },
-      planPrice: { findFirst: jest.fn() },
+      tenantSubscriptionEvent: { findFirst: jest.fn().mockResolvedValue(null) },
+      planPrice: { findFirst: jest.fn(), count: jest.fn() },
       role: {
         findFirst: jest.fn(),
         create: jest.fn(),
@@ -79,6 +84,8 @@ describe('PlatformService', () => {
       organizationMembership: {
         upsert: jest.fn().mockResolvedValue({}),
         create: jest.fn().mockResolvedValue({}),
+        findUnique: jest.fn().mockResolvedValue(null),
+        count: jest.fn().mockResolvedValue(3),
       },
       provisioningRequest: { findUnique: jest.fn(), findMany: jest.fn(), update: jest.fn() },
       session: { updateMany: jest.fn() },
@@ -89,7 +96,7 @@ describe('PlatformService', () => {
         PlatformService,
         { provide: PrismaService, useValue: prisma },
         { provide: CommerceService, useValue: { sendProvisioningWelcomeEmail: jest.fn().mockResolvedValue({ status: 'SENT', sent: true }) } },
-        { provide: PlanEntitlementService, useValue: { getPlanEntitlement: jest.fn().mockResolvedValue({ isActive: true, employeeLimit: null }) } },
+        { provide: PlanEntitlementService, useValue: { getPlanEntitlement: jest.fn().mockResolvedValue({ isActive: true, employeeLimit: null }), countBillableUsers: jest.fn().mockResolvedValue(0), enforceRegisteredUserLimit: jest.fn().mockResolvedValue(undefined) } },
       ],
     }).compile();
 
@@ -99,6 +106,34 @@ describe('PlatformService', () => {
   it('rejects users without a platform role', async () => {
     prisma.user.findUnique.mockResolvedValue({ id: 'platform-user', isActive: true, platformRole: null });
     await expect(service.listOrganizations(platformUser)).rejects.toThrow('Insufficient permissions');
+  });
+
+  it.each(['professional', 'enterprise'])('creates %s with selected supported modules and returns its entitlement object', async (key) => {
+    prisma.user.findUnique.mockResolvedValue({ id: 'platform-user', isActive: true, platformRole: { scope: 'PLATFORM', permissions: [{ permission: { key: 'platform.plans.manage' } }] } });
+    prisma.subscriptionPlan.findUnique.mockResolvedValue(null);
+    prisma.product.findFirst.mockResolvedValue({ id: 'product-1', slug: 'hrm', isActive: true });
+    const modules = key === 'professional' ? ['dashboard', 'employees', 'attendance', 'leave', 'recruitment', 'payroll', 'reports', 'settings'] : PLAN_MODULES.map(({ key: moduleKey }) => moduleKey);
+    const entitlements = { maxUsers: key === 'professional' ? 10 : 50, perUserMonthlyFeeMinor: key === 'professional' ? 4500 : 5900, modules, attendanceLocationRequired: key === 'enterprise' };
+    const savedEntitlements = { ...entitlements, attendanceLocationRequired: key === 'enterprise' };
+    prisma.subscriptionPlan.create.mockResolvedValue({ id: `${key}-id`, key, name: key, entitlements: savedEntitlements, isActive: false });
+
+    const result = await service.createPlan(platformUser, { key, name: key, isActive: false, entitlements });
+
+    expect(prisma.subscriptionPlan.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ key, entitlements: savedEntitlements }) }));
+    expect(result.entitlements).toEqual(savedEntitlements);
+  });
+
+  it('updates an existing plan and returns normalized entitlements', async () => {
+    prisma.user.findUnique.mockResolvedValue({ id: 'platform-user', isActive: true, platformRole: { scope: 'PLATFORM', permissions: [{ permission: { key: 'platform.plans.manage' } }] } });
+    prisma.subscriptionPlan.findUnique.mockResolvedValue({ id: 'plan-1', name: 'Growth', description: null, tierRank: 2, isActive: false, entitlements: {} });
+    const entitlements = { maxEmployees: 125, maxStorageMb: 25000, modules: ['employees', 'attendance', 'leave', 'payroll'], attendanceLocationRequired: false };
+    const savedEntitlements = { ...entitlements, attendanceLocationRequired: false };
+    prisma.subscriptionPlan.update.mockResolvedValue({ id: 'plan-1', name: 'Growth', entitlements: savedEntitlements, isActive: false });
+
+    const result = await service.updatePlan(platformUser, 'plan-1', { entitlements, isActive: false });
+
+    expect(prisma.subscriptionPlan.update).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ entitlements: savedEntitlements }) }));
+    expect(result.entitlements).toEqual(savedEntitlements);
   });
 
   it('rejects inactive platform users', async () => {
@@ -128,8 +163,146 @@ describe('PlatformService', () => {
   it('lists organizations for authorized platform users', async () => {
     prisma.user.findUnique.mockResolvedValue({ id: 'platform-user', isActive: true, platformRole: { scope: 'PLATFORM', permissions: [{ permission: { key: 'platform.tenants.view' } }] } });
     prisma.organization.findMany.mockResolvedValue([{ id: 'org-1' }]);
+    prisma.organization.count.mockResolvedValue(1);
     const result = await service.listOrganizations(platformUser);
-    expect(result).toHaveLength(1);
+    expect(result).toEqual({ data: [{ id: 'org-1' }], meta: { page: 1, pageSize: 25, total: 1, totalPages: 1 } });
+    expect(prisma.organization.findMany).toHaveBeenCalledWith(expect.objectContaining({ skip: 0, take: 25 }));
+  });
+
+  it('applies identical search and status filters to count and page data', async () => {
+    prisma.user.findUnique.mockResolvedValue({ id: 'platform-user', isActive: true, platformRole: { scope: 'PLATFORM', permissions: [{ permission: { key: 'platform.tenants.view' } }] } });
+    prisma.organization.count.mockResolvedValue(54);
+    prisma.organization.findMany.mockResolvedValue([{ id: 'org-26' }]);
+
+    const result = await service.listOrganizations(platformUser, { page: 2, limit: 25, search: 'Acme', status: 'ACTIVE' });
+
+    const where = {
+      status: 'ACTIVE',
+      OR: [
+        { name: { contains: 'Acme', mode: 'insensitive' } },
+        { slug: { contains: 'Acme', mode: 'insensitive' } },
+      ],
+    };
+    expect(prisma.organization.count).toHaveBeenCalledWith({ where });
+    expect(prisma.organization.findMany).toHaveBeenCalledWith(expect.objectContaining({ where, skip: 25, take: 25 }));
+    expect(result).toEqual({ data: [{ id: 'org-26' }], meta: { page: 2, pageSize: 25, total: 54, totalPages: 3 } });
+  });
+
+  it('clamps a page beyond the last page to the last available page', async () => {
+    prisma.user.findUnique.mockResolvedValue({ id: 'platform-user', isActive: true, platformRole: { scope: 'PLATFORM', permissions: [{ permission: { key: 'platform.tenants.view' } }] } });
+    prisma.organization.count.mockResolvedValue(101);
+    prisma.organization.findMany.mockResolvedValue([{ id: 'org-101' }]);
+
+    const result = await service.listOrganizations(platformUser, { page: 99, limit: 100, search: undefined, status: undefined });
+
+    expect(prisma.organization.findMany).toHaveBeenCalledWith(expect.objectContaining({ skip: 100, take: 100 }));
+    expect(result).toEqual({ data: [{ id: 'org-101' }], meta: { page: 2, pageSize: 100, total: 101, totalPages: 2 } });
+  });
+
+  it('returns an empty first page with useful metadata when no organizations match', async () => {
+    prisma.user.findUnique.mockResolvedValue({ id: 'platform-user', isActive: true, platformRole: { permissions: [{ permission: { key: 'platform.tenants.view' } }], scope: 'PLATFORM' } });
+    prisma.organization.count.mockResolvedValue(0);
+    prisma.organization.findMany.mockResolvedValue([]);
+
+    await expect(service.listOrganizations(platformUser, { page: 1, limit: 25, search: 'not-found', status: undefined }))
+      .resolves.toEqual({ data: [], meta: { page: 1, pageSize: 25, total: 0, totalPages: 1 } });
+    expect(prisma.organization.findMany).toHaveBeenCalledWith(expect.objectContaining({ skip: 0, take: 25 }));
+  });
+
+  it('returns a bounded joined subscription page with stable organization sorting', async () => {
+    prisma.user.findUnique.mockResolvedValue({ id: 'platform-user', isActive: true, platformRole: { scope: 'PLATFORM', permissions: [{ permission: { key: 'platform.tenants.view' } }] } });
+    prisma.organization.count.mockResolvedValue(26);
+    const row = { id: 'org-26', name: 'Acme', slug: 'acme', tenantSubscription: { id: 'sub-1', status: 'ACTIVE', plan: { id: 'plan-1', name: 'Starter' }, price: { id: 'price-1', amountMinor: 1200 } } };
+    prisma.organization.findMany.mockResolvedValue([row]);
+
+    const result = await service.listSubscriptionsPage(platformUser, { page: 2, limit: 25, search: ' acme ', status: 'ACTIVE' });
+
+    const where = {
+      OR: [
+        { name: { contains: 'acme', mode: 'insensitive' } },
+        { slug: { contains: 'acme', mode: 'insensitive' } },
+      ],
+      tenantSubscription: { is: { status: 'ACTIVE' } },
+    };
+    expect(prisma.organization.count).toHaveBeenCalledWith({ where });
+    expect(prisma.organization.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], skip: 25, take: 25,
+      select: expect.objectContaining({ tenantSubscription: expect.any(Object) }),
+    }));
+    expect(prisma.$transaction).toHaveBeenCalledWith(expect.any(Function), { isolationLevel: 'RepeatableRead' });
+    expect(result).toEqual({ data: [{ organization: expect.objectContaining({ id: 'org-26' }), subscription: expect.objectContaining({ id: 'sub-1', usage: expect.objectContaining({ registeredUsers: 3 }) }) }], meta: { page: 2, pageSize: 25, total: 26, totalPages: 2 } });
+  });
+
+  it('filters unassigned organizations and clamps pages after filtered counts', async () => {
+    prisma.user.findUnique.mockResolvedValue({ id: 'platform-user', isActive: true, platformRole: { scope: 'PLATFORM', permissions: [{ permission: { key: 'platform.tenants.view' } }] } });
+    prisma.organization.count.mockResolvedValue(1);
+    prisma.organization.findMany.mockResolvedValue([{ id: 'org-free', name: 'Free', tenantSubscription: null }]);
+
+    const result = await service.listSubscriptionsPage(platformUser, { page: 9, limit: 25, search: undefined, status: 'UNASSIGNED' });
+
+    const where = { tenantSubscription: { is: null } };
+    expect(prisma.organization.count).toHaveBeenCalledWith({ where });
+    expect(prisma.organization.findMany).toHaveBeenCalledWith(expect.objectContaining({ where, skip: 0, take: 25 }));
+    expect(result).toEqual({ data: [{ organization: { id: 'org-free', name: 'Free' }, subscription: null }], meta: { page: 1, pageSize: 25, total: 1, totalPages: 1 } });
+  });
+
+  it('filters expired trials and non-trial subscriptions using the displayed expiry rules', async () => {
+    prisma.user.findUnique.mockResolvedValue({ id: 'platform-user', isActive: true, platformRole: { scope: 'PLATFORM', permissions: [{ permission: { key: 'platform.tenants.view' } }] } });
+    prisma.organization.count.mockResolvedValue(2);
+    prisma.organization.findMany.mockResolvedValue([]);
+
+    await service.listSubscriptionsPage(platformUser, { page: 1, limit: 25, status: 'EXPIRED' });
+
+    const where = prisma.organization.count.mock.calls.at(-1)?.[0].where;
+    const expiryFilters = where.tenantSubscription.is.OR as Array<{
+      status?: 'TRIAL' | { notIn: string[] };
+      trialEndsAt?: { lt: Date };
+      endsAt?: { lt: Date };
+    }>;
+    const expiredTrial = expiryFilters.find((filter) => filter.status === 'TRIAL');
+    const expiredNonTrial = expiryFilters.find((filter) => filter.status !== undefined && typeof filter.status !== 'string');
+    expect(expiredTrial.trialEndsAt.lt).toBeInstanceOf(Date);
+    expect(expiredTrial.trialEndsAt.lt.getTime()).toBeLessThanOrEqual(Date.now());
+    expect(expiredNonTrial.status.notIn).toEqual(['TRIAL', 'CANCELLED', 'SUSPENDED']);
+    expect(expiredNonTrial.endsAt.lt).toEqual(expiredTrial.trialEndsAt.lt);
+    expect(prisma.organization.findMany).toHaveBeenCalledWith(expect.objectContaining({ where }));
+  });
+
+  it('uses strict past-date comparisons so subscriptions expiring now or later are not expired', async () => {
+    prisma.user.findUnique.mockResolvedValue({ id: 'platform-user', isActive: true, platformRole: { scope: 'PLATFORM', permissions: [{ permission: { key: 'platform.tenants.view' } }] } });
+    prisma.organization.count.mockResolvedValue(0);
+    prisma.organization.findMany.mockResolvedValue([]);
+
+    await service.listSubscriptionsPage(platformUser, { page: 1, limit: 25, status: 'EXPIRED' });
+
+    const where = prisma.organization.count.mock.calls.at(-1)?.[0].where;
+    const expiryFilters = where.tenantSubscription.is.OR as Array<{
+      status?: 'TRIAL' | { notIn: string[] };
+      trialEndsAt?: { lt: Date };
+      endsAt?: { lt: Date };
+    }>;
+    const matchesExpiredFilter = (subscription: { status: string; trialEndsAt?: Date; endsAt?: Date }) => expiryFilters.some((filter) => {
+      if (filter.status === 'TRIAL') {
+        return subscription.status === 'TRIAL' && !!subscription.trialEndsAt && subscription.trialEndsAt < filter.trialEndsAt!.lt;
+      }
+      if (filter.status && 'notIn' in filter.status) {
+        return !filter.status.notIn.includes(subscription.status) && !!subscription.endsAt && subscription.endsAt < filter.endsAt!.lt;
+      }
+      return false;
+    });
+    const threshold = expiryFilters[0].trialEndsAt!.lt;
+    expect(matchesExpiredFilter({ status: 'TRIAL', trialEndsAt: new Date(threshold.getTime() - 1) })).toBe(true);
+    expect(matchesExpiredFilter({ status: 'TRIAL', trialEndsAt: threshold })).toBe(false);
+    expect(matchesExpiredFilter({ status: 'ACTIVE', endsAt: new Date(threshold.getTime() - 1) })).toBe(true);
+    expect(matchesExpiredFilter({ status: 'ACTIVE', endsAt: new Date(threshold.getTime() + 1) })).toBe(false);
+    expect(matchesExpiredFilter({ status: 'CANCELLED', endsAt: new Date(threshold.getTime() - 1) })).toBe(false);
+  });
+
+  it('denies users without platform tenant view permission before querying subscription rows', async () => {
+    prisma.user.findUnique.mockResolvedValue({ id: 'member', isActive: true, platformRole: null });
+    await expect(service.listSubscriptionsPage(platformUser)).rejects.toThrow('Insufficient permissions');
+    expect(prisma.organization.findMany).not.toHaveBeenCalled();
+    expect(prisma.organization.count).not.toHaveBeenCalled();
   });
 
   it('updates organization status and records an audit log', async () => {
@@ -273,14 +446,25 @@ describe('PlatformService', () => {
     const platformUser = { sub: 'platform-user', permissions: [] };
     prisma.user.findUnique.mockResolvedValue({ id: 'platform-user', isActive: true, platformRole: { scope: 'PLATFORM', permissions: [{ permission: { key: 'platform.tenants.manage' } }] } });
     prisma.organization.findFirst.mockResolvedValue({ id: 'org-1' });
-    prisma.subscriptionPlan.findFirst.mockResolvedValue({ id: 'plan-1', key: 'starter', entitlements: { maxEmployees: 25 } });
+    prisma.subscriptionPlan.findFirst.mockResolvedValue({ id: 'plan-1', key: 'professional', entitlements: { maxUsers: 10, perUserMonthlyFeeMinor: 4500 } });
     prisma.tenantSubscription.upsert.mockResolvedValue({ id: 'sub-1', organizationId: 'org-1', planId: 'plan-1', status: 'TRIAL' });
-    const result = await service.assignSubscription(platformUser, 'org-1', { planKey: 'starter' });
+    const result = await service.assignSubscription(platformUser, 'org-1', { planKey: 'professional' });
     expect(result.id).toBe('sub-1');
     expect(prisma.tenantSubscription.upsert).toHaveBeenCalledWith(expect.objectContaining({
-      update: expect.objectContaining({ planId: 'plan-1', status: 'TRIAL', entitlements: { maxEmployees: 25 } }),
-      create: expect.objectContaining({ organizationId: 'org-1', planId: 'plan-1', status: 'TRIAL', entitlements: { maxEmployees: 25 } }),
+      update: expect.objectContaining({ planId: 'plan-1', status: 'TRIAL', entitlements: { maxUsers: 10, perUserMonthlyFeeMinor: 4500 } }),
+      create: expect.objectContaining({ organizationId: 'org-1', planId: 'plan-1', status: 'TRIAL', entitlements: { maxUsers: 10, perUserMonthlyFeeMinor: 4500 } }),
     }));
+  });
+
+  it('blocks activating a plan when registered workspace users exceed its seat cap', async () => {
+    const platformUser = { sub: 'platform-user', permissions: [] };
+    prisma.user.findUnique.mockResolvedValue({ id: 'platform-user', isActive: true, platformRole: { scope: 'PLATFORM', permissions: [{ permission: { key: 'platform.tenants.manage' } }] } });
+    prisma.organization.findFirst.mockResolvedValue({ id: 'org-1' });
+    prisma.subscriptionPlan.findFirst.mockResolvedValue({ id: 'plan-1', key: 'professional', isActive: true, entitlements: { maxUsers: 10, perUserMonthlyFeeMinor: 4500 } });
+    prisma.planPrice.findFirst.mockResolvedValue({ id: 'price-1' });
+    jest.spyOn((service as any).planEntitlementService, 'countBillableUsers').mockResolvedValue(11);
+    await expect(service.assignSubscription(platformUser, 'org-1', { planKey: 'professional', priceId: 'price-1', status: 'ACTIVE' })).rejects.toThrow('has 11 registered users and the plan allows 10');
+    expect(prisma.tenantSubscription.upsert).not.toHaveBeenCalled();
   });
 
   it('creates a platform invitation and returns a token in non-production', async () => {

@@ -117,7 +117,7 @@ export default function SettingsPage() {
 
   const title = scope === 'personal' ? 'Personal settings' : isOrgAdmin ? 'Organization settings' : 'HR settings';
   const sectionDescription = scope === 'personal' ? 'Manage your profile and personal preferences.' : isOrgAdmin ? 'Manage configuration for your organization.' : 'Manage HR operations only where your role has an assigned permission.';
-  return <div className="mx-auto max-w-5xl space-y-6">
+  return <div className="w-full min-w-0 space-y-6">
     <header><h1 className="text-2xl font-bold tracking-tight">Settings</h1><p className="mt-1 text-sm text-muted-foreground">Your available settings depend on your organization role and permissions.</p></header>
     <div className="flex flex-wrap gap-2 border-b border-border pb-3" role="tablist" aria-label="Settings scope">
       <button role="tab" aria-selected={scope === 'personal'} onClick={() => setScope('personal')} className={`rounded-lg px-4 py-2 text-sm font-medium ${scope === 'personal' ? 'bg-blue-600 text-white' : 'border border-border hover:bg-muted'}`}>My profile & security</button>

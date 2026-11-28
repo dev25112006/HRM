@@ -1,0 +1,119 @@
+name: HRM Monorepo CI
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - staging
+  pull_request:
+    branches:
+      - staging
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux-build-test:
+    name: Linux build and test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CI: "true"
+      DATABASE_URL: postgresql://hrm_ci:hrm_ci@127.0.0.1:5432/hrm_ci?schema=public
+      NEXT_PUBLIC_API_BASE_URL: https://api.invalid
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24.22.1
+
+      - name: Create log directory
+        run: mkdir -p ci-logs
+
+      - name: Enable the pinned pnpm version
+        run: |
+          set -o pipefail
+          corepack enable 2>&1 | tee ci-logs/corepack-enable.log
+          corepack prepare pnpm@10.5.2 --activate 2>&1 | tee ci-logs/pnpm-prepare.log
+          node --version 2>&1 | tee ci-logs/node-version.log
+          pnpm --version 2>&1 | tee ci-logs/pnpm-version.log
+
+      - name: Install OpenSSL 3 for Prisma
+        run: |
+          set -o pipefail
+          sudo apt-get update 2>&1 | tee ci-logs/apt-update.log
+          sudo apt-get install --yes openssl 2>&1 | tee ci-logs/openssl-install.log
+          openssl version 2>&1 | tee ci-logs/openssl-version.log
+          ldconfig -p | grep -F 'libssl.so.3' 2>&1 | tee ci-logs/libssl-version.log
+
+      - name: Install locked workspace dependencies
+        run: |
+          pnpm install --frozen-lockfile 2>&1 | tee ci-logs/install.log
+
+      - name: Build shared package
+        run: |
+          set -o pipefail
+          pnpm --filter @hrm/shared build 2>&1 | tee ci-logs/shared-build.log
+          test -s packages/shared/dist/index.js
+          test -s packages/shared/dist/index.d.ts
+
+      - name: Generate Prisma Client
+        run: |
+          pnpm --filter @hrm/api prisma:generate 2>&1 | tee ci-logs/prisma-generate.log
+
+      - name: Verify Prisma platform target
+        run: |
+          set -o pipefail
+          pnpm --filter @hrm/api exec prisma -v 2>&1 | tee ci-logs/prisma-platform.log
+          grep -F 'Computed binaryTarget   : debian-openssl-3.0.x' ci-logs/prisma-platform.log
+
+      - name: Build NestJS API
+        run: |
+          pnpm --filter @hrm/api build 2>&1 | tee ci-logs/api-build.log
+
+      - name: Build Next.js web app
+        run: |
+          pnpm --filter @hrm/web build 2>&1 | tee ci-logs/web-build.log
+
+      - name: Typecheck API
+        run: |
+          pnpm --filter @hrm/api typecheck 2>&1 | tee ci-logs/api-typecheck.log
+
+      - name: Typecheck web
+        run: |
+          pnpm --filter @hrm/web typecheck 2>&1 | tee ci-logs/web-typecheck.log
+
+      - name: Lint API
+        run: |
+          pnpm --filter @hrm/api lint 2>&1 | tee ci-logs/api-lint.log
+
+      - name: Lint web
+        run: |
+          pnpm --filter @hrm/web lint 2>&1 | tee ci-logs/web-lint.log
+
+      - name: Run API unit tests
+        run: |
+          pnpm --filter @hrm/api test --runInBand 2>&1 | tee ci-logs/api-tests.log
+
+      - name: Upload logs after failure
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: hrm-ci-logs-${{ github.run_id }}
+          path: ci-logs/
+          if-no-files-found: ignore
+          retention-days: 7

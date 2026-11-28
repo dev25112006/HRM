@@ -64,7 +64,7 @@ export function signJwt(payload: Omit<JwtPayload, 'iat' | 'exp'>, secret: string
   return `${unsigned}.${signature}`;
 }
 
-export function verifyJwt(token: string, secret: string): JwtPayload | null {
+export function verifyJwt(token: string, secret: string, options: { allowExpired?: boolean } = {}): JwtPayload | null {
   const parts = token.split('.');
   if (parts.length !== 3) return null;
   const [h, p, s] = parts as [string, string, string];
@@ -76,7 +76,19 @@ export function verifyJwt(token: string, secret: string): JwtPayload | null {
   }
   try {
     const payload = JSON.parse(Buffer.from(p, 'base64url').toString('utf8')) as JwtPayload;
-    if (typeof payload.exp !== 'number' || payload.exp < Math.floor(Date.now() / 1000)) return null;
+    const now = Math.floor(Date.now() / 1000);
+    if (
+      !Number.isSafeInteger(payload.iat) ||
+      !Number.isSafeInteger(payload.exp) ||
+      (!options.allowExpired && payload.exp <= now) ||
+      typeof payload.sub !== 'string' ||
+      payload.sub.length === 0 ||
+      typeof payload.email !== 'string' ||
+      !(payload.orgId === null || typeof payload.orgId === 'string') ||
+      !(payload.role === null || typeof payload.role === 'string') ||
+      !Array.isArray(payload.permissions) ||
+      !payload.permissions.every((permission) => typeof permission === 'string')
+    ) return null;
     return payload;
   } catch {
     return null;

@@ -31,7 +31,7 @@ class PlanDto {
 }
 class ProductStatusDto { @IsBoolean() isActive!: boolean }
 class PlanUpdateDto { @IsOptional() @IsString() @MinLength(2) name?: string; @IsOptional() @IsString() description?: string; @IsOptional() @IsInt() @Min(0) @Max(10000) tierRank?: number; @IsOptional() @IsBoolean() isActive?: boolean; @IsOptional() @IsObject() entitlements?: Record<string, unknown> }
-class PriceDto { @IsInt() @Min(0) @Max(2147483647) amountMinor!: number; @IsString() currency!: string; @IsIn(['MONTHLY', 'YEARLY', 'ONE_TIME']) interval!: 'MONTHLY' | 'YEARLY' | 'ONE_TIME' }
+class PriceDto { @IsInt() @Min(1) @Max(2147483647) amountMinor!: number; @IsString() currency!: string; @IsIn(['MONTHLY', 'YEARLY', 'ONE_TIME']) interval!: 'MONTHLY' | 'YEARLY' | 'ONE_TIME' }
 class PaymentSessionDto { @IsString() @MinLength(32) accessToken!: string }
 
 @Controller('api/v1')
@@ -85,22 +85,22 @@ export class CommerceController {
     return this.commerce.getOrder(id, token);
   }
 
-  @UseGuards(PlatformGuard) @PlatformPermissions('platform.tenants.manage')
+  @UseGuards(PlatformGuard) @PlatformPermissions('platform.plans.manage')
   @Post('admin/products') createProduct(@Body() dto: ProductDto, @Req() req: AuthenticatedRequest) { if (!req.user?.sub) throw new UnauthorizedException(); return this.commerce.createProduct(dto, req.user.sub); }
 
   @UseGuards(PlatformGuard) @PlatformPermissions('platform.tenants.view')
   @Get('admin/products') adminProducts() { return this.commerce.adminProducts(); }
 
-  @UseGuards(PlatformGuard) @PlatformPermissions('platform.tenants.manage')
+  @UseGuards(PlatformGuard) @PlatformPermissions('platform.plans.manage')
   @Post('admin/plans') createPlan(@Body() dto: PlanDto, @Req() req: AuthenticatedRequest) { if (!req.user?.sub) throw new UnauthorizedException(); return this.commerce.createPlan(dto, req.user.sub); }
 
-  @UseGuards(PlatformGuard) @PlatformPermissions('platform.tenants.manage')
+  @UseGuards(PlatformGuard) @PlatformPermissions('platform.plans.manage')
   @Post('admin/plans/:planId/prices') createPrice(@Param('planId') id: string, @Body() dto: PriceDto, @Req() req: AuthenticatedRequest) { if (!req.user?.sub) throw new UnauthorizedException(); return this.commerce.createPrice(id, dto, req.user.sub); }
 
   @UseGuards(PlatformGuard) @PlatformPermissions('platform.tenants.manage')
   @Post('admin/products/:productId/status') productStatus(@Param('productId') id: string, @Body() dto: ProductStatusDto, @Req() req: AuthenticatedRequest) { if (!req.user?.sub) throw new UnauthorizedException(); return this.commerce.setProductStatus(id, dto.isActive, req.user.sub); }
 
-  @UseGuards(PlatformGuard) @PlatformPermissions('platform.tenants.manage')
+  @UseGuards(PlatformGuard) @PlatformPermissions('platform.plans.manage')
   @Post('admin/plans/:planId/update') planStatus(@Param('planId') id: string, @Body() dto: PlanUpdateDto, @Req() req: AuthenticatedRequest) { if (!req.user?.sub) throw new UnauthorizedException(); return this.commerce.updatePlan(id, dto, req.user.sub); }
 
   @UseGuards(PlatformGuard) @PlatformPermissions('platform.tenants.view')

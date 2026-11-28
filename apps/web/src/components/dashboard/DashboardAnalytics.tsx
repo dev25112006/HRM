@@ -82,6 +82,7 @@ function WidgetContent<T>({ state, children }: { state: LoadState<T>; children: 
 export function DashboardAnalytics({ user }: { user: AuthUser | null }) {
   const isAdmin = user?.role === 'org_admin';
   const can = (permission: string) => isAdmin || Boolean(user?.permissions.includes(permission));
+  const hasPlanModule = (module: string) => user?.planModules == null || user.planModules.includes(module);
   const now = new Date();
   const [period, setPeriod] = useState('quarter');
   const initialStart = new Date(Date.UTC(now.getUTCFullYear(), Math.floor(now.getUTCMonth() / 3) * 3, 1));
@@ -97,7 +98,7 @@ export function DashboardAnalytics({ user }: { user: AuthUser | null }) {
   const attendance = useWidget<Attendance>('/reports/attendance', attendanceQuery, can('attendance.view'));
   const leave = useWidget<Leave>('/reports/leave', query, can('leave.view'));
   const recruitment = useWidget<Recruitment>('/reports/recruitment', query, can('recruitment.view.dashboard'));
-  const documents = useWidget<Documents>('/reports/documents', query, can('documents.view'));
+  const documents = useWidget<Documents>('/reports/documents', query, can('documents.view') && hasPlanModule('documents'));
   const payroll = useWidget<Payroll>('/reports/payroll', query, can('payroll.view'));
   const todayAttendance = useWidget<AttendanceSummary>('/attendance/summary', '', can('attendance.view'));
   const pendingLeave = leave.value?.byStatus.find((item) => item.status === 'PENDING')?.count;
@@ -118,7 +119,7 @@ export function DashboardAnalytics({ user }: { user: AuthUser | null }) {
       { label: 'Attendance rate', value: attendanceRate === undefined ? undefined : `${attendanceRate}%`, detail: 'Present, late, half day, and early leave', state: todayAttendance },
     ] : []),
     ...(can('leave.view') ? [{ label: 'Pending approvals', value: pendingLeave, detail: 'Leave requests awaiting review', state: leave }] : []),
-    ...(can('documents.view') ? [{ label: 'Documents pending', value: pendingDocs, detail: `${documents.value?.completion.missing ?? 0} missing`, state: documents }] : []),
+    ...(can('documents.view') && hasPlanModule('documents') ? [{ label: 'Documents pending', value: pendingDocs, detail: `${documents.value?.completion.missing ?? 0} missing`, state: documents }] : []),
     ...(can('recruitment.view.dashboard') ? [{ label: 'Open positions', value: recruitment.value?.openJobs, detail: `${recruitment.value?.applicants ?? 0} applicants`, state: recruitment }] : []),
     ...(can('payroll.view') ? [{ label: 'Payroll records', value: payroll.value?.totals.processedRecords, detail: payrollStatus || 'Processed records in range', state: payroll }] : []),
   ];

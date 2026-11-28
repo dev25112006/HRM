@@ -10,7 +10,7 @@ describe('DocumentsService tenant authorization', () => {
 
   beforeEach(() => {
     prisma = { $queryRaw: jest.fn(), $executeRaw: jest.fn() };
-    service = new DocumentsService(prisma as unknown as PrismaService, {} as DocumentStorage);
+    service = new DocumentsService(prisma as unknown as PrismaService, { maxFileSizeBytes: () => 10_000 } as unknown as DocumentStorage);
   });
 
   it('denies access when there is no active organization membership', async () => {
@@ -29,5 +29,32 @@ describe('DocumentsService tenant authorization', () => {
     const employeeLookup = prisma.$queryRaw.mock.calls[1][0] as { values: unknown[] };
     expect(employeeLookup.values).toContain('org-a');
     expect(employeeLookup.values).toContain('employee-from-another-org');
+  });
+
+  it('loads a paginated employee document list with batched tenant-scoped profile queries', async () => {
+    prisma.$queryRaw
+      .mockResolvedValueOnce([{ roleKey: 'hr_manager', permissions: ['documents.view'] }])
+      .mockResolvedValueOnce([{ total: 1n }])
+      .mockResolvedValueOnce([{
+        id: 'employee-a', employeeId: 'E-1', userId: 'user-a', organizationId: 'org-a', firstName: 'A', lastName: 'Employee', email: 'a@example.test',
+        departmentId: null, departmentName: null, designationId: null, designationName: null, employmentType: 'FULL_TIME',
+      }])
+      .mockResolvedValueOnce([
+        { employeeProfileId: 'employee-a', id: 'type-public', key: 'resume', name: 'Resume', category: 'PROFESSIONAL', description: null, isSensitive: false, employeeCanUpload: true, requiresExpiry: false, isActive: true, isRequired: false },
+        { employeeProfileId: 'employee-a', id: 'type-private', key: 'pan', name: 'PAN', category: 'PERSONAL', description: null, isSensitive: true, employeeCanUpload: true, requiresExpiry: false, isActive: true, isRequired: true },
+      ])
+      .mockResolvedValueOnce([]);
+
+    const result = await service.listEmployees(user, { page: 1, limit: 20 });
+
+    expect(result.items).toHaveLength(1);
+    expect(result.items[0].documents.map((document) => document.documentTypeId)).toEqual(['type-public']);
+    expect(result.items[0].completion.totalRequired).toBe(1);
+    expect(prisma.$queryRaw).toHaveBeenCalledTimes(5);
+    const [typesQuery, versionsQuery] = prisma.$queryRaw.mock.calls.slice(3).map(([query]) => query as { values: unknown[] });
+    expect(typesQuery.values).toContain('org-a');
+    expect(typesQuery.values).toContain('employee-a');
+    expect(versionsQuery.values).toContain('org-a');
+    expect(versionsQuery.values).toContain('employee-a');
   });
 });

@@ -78,6 +78,14 @@ export class AttendanceController {
     return this.service.summary(user, date);
   }
 
+  @Get('requirements')
+  @Permissions('attendance.checkin')
+  requirements(@Req() req: AuthenticatedRequest) {
+    const user = this.getUser(req);
+    this.requireAnyPermission(user, 'attendance.checkin', 'attendance.manage');
+    return this.service.requirements(user);
+  }
+
   @Get('shifts')
   @Permissions('attendance.view')
   listShifts(@Req() req: AuthenticatedRequest) {

@@ -23,10 +23,15 @@ export type PaidProvisioning = {
   primaryAdmin?: { id: string; email: string; firstName: string; lastName: string } | null;
 };
 export type PlatformDemoRequest = { id: string; name: string; email: string; company: string; phone?: string | null; message?: string | null; status: string; createdAt: string };
-export type PlatformPlan = { id: string; key: string; name: string; description?: string | null; isActive: boolean; entitlements?: Record<string, unknown> | null; prices?: Array<{ id: string; billingInterval: 'MONTHLY' | 'YEARLY' | 'ONE_TIME'; amountMinor: number; currency: string; version: number }> };
-export type PlatformSubscription = { id: string; organizationId: string; planId: string; priceId?: string | null; status: string; startsAt: string; endsAt?: string | null; trialEndsAt?: string | null; plan?: PlatformPlan; price?: { id: string; billingInterval: 'MONTHLY' | 'YEARLY' | 'ONE_TIME'; amountMinor: number; currency: string } | null };
+export type PlatformPlan = { id: string; key: string; name: string; description?: string | null; isActive: boolean; entitlements?: Record<string, unknown> | null; product?: { slug: string; name: string; isActive: boolean } | null; prices?: Array<{ id: string; billingInterval: 'MONTHLY' | 'YEARLY' | 'ONE_TIME'; amountMinor: number; currency: string; version: number; isActive?: boolean }> };
+export type PlanModuleOption = { key: string; label: string };
+export type PlatformSubscription = { id: string; organizationId: string; planId: string; priceId?: string | null; status: string; startsAt: string; endsAt?: string | null; trialEndsAt?: string | null; plan?: PlatformPlan; price?: { id: string; billingInterval: 'MONTHLY' | 'YEARLY' | 'ONE_TIME'; amountMinor: number; currency: string } | null; scheduledChange?: { targetPlanName: string; effectiveAt: string; seatLimit: number | null } | null; usage?: { registeredUsers: number; seatLimit: number | null; availableSeats: number | null; flatMonthlyFeeMinor: number | null; perUserMonthlyFeeMinor: number; monthlyTotalMinor: number | null } };
 export type PlatformAuditLog = { id: string; userId?: string | null; organizationId?: string | null; action: string; entityType: string; entityId: string; createdAt: string };
 export type Paginated<T> = { data: T[]; meta: { page: number; pageSize: number; total: number; totalPages: number } };
+export type PlatformSubscriptionOverviewRow = {
+  organization: PlatformOrganization;
+  subscription: PlatformSubscription | null;
+};
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await apiFetch(path, { ...init, headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) } });
@@ -41,10 +46,18 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
 export async function fetchPlatformMe() { return request<PlatformUser>('/platform/me'); }
 export async function fetchPlatformOverview() { return request<PlatformOverview>('/platform/overview'); }
+export type PlatformOrganizationsPage = Paginated<PlatformOrganization>;
+
 export async function fetchPlatformOrganizations(params: Record<string, string | number | undefined> = {}) {
   const search = new URLSearchParams();
   Object.entries(params).forEach(([k, v]) => { if (v !== undefined && v !== '' && v !== null) search.set(k, String(v)); });
-  return request<PlatformOrganization[]>(`/platform/organizations?${search.toString()}`);
+  return request<PlatformOrganizationsPage>(`/platform/organizations?${search.toString()}`);
+}
+
+export async function fetchPlatformSubscriptions(params: Record<string, string | number | undefined> = {}) {
+  const search = new URLSearchParams();
+  Object.entries(params).forEach(([key, value]) => { if (value !== undefined && value !== '' && value !== null) search.set(key, String(value)); });
+  return request<Paginated<PlatformSubscriptionOverviewRow>>(`/platform/subscriptions?${search.toString()}`);
 }
 export async function fetchPlatformOrganization(id: string) { return request<PlatformOrganization>(`/platform/organizations/${id}`); }
 export async function fetchPlatformOrganizationLeaveTypes(id: string) { return request<PlatformOrganizationLeaveTypes>(`/platform/organizations/${id}/leave-types`); }
@@ -86,6 +99,7 @@ export async function fetchPublicPlans() { return request<PlatformPlan[]>('/publ
 export async function submitDemoRequest(payload: Record<string, unknown>) { return request<PlatformDemoRequest>('/public/demo-requests', { method: 'POST', body: JSON.stringify(payload) }); }
 
 export async function fetchPlans() { return request<PlatformPlan[]>('/platform/plans'); }
+export async function fetchPlanModules() { return request<PlanModuleOption[]>('/platform/plans/modules'); }
 export async function createPlan(payload: Record<string, unknown>) { return request<PlatformPlan>('/platform/plans', { method: 'POST', body: JSON.stringify(payload) }); }
 export async function updatePlan(id: string, payload: Record<string, unknown>) { return request<PlatformPlan>(`/platform/plans/${id}`, { method: 'PATCH', body: JSON.stringify(payload) }); }
 export async function fetchOrganizationSubscription(id: string) { return request<PlatformSubscription>(`/platform/organizations/${id}/subscription`); }

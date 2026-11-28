@@ -2,7 +2,9 @@ import { Controller, Post, Body, Req, Res, Get, HttpException, HttpStatus, Unaut
 import { Request, Response } from 'express';
 import { AuthService } from './auth.service';
 import { Public } from './decorators/public.decorator';
-import { IsEmail, IsIn, IsOptional, IsString, IsBoolean, MinLength } from 'class-validator';
+import { IsEmail, IsIn, IsOptional, IsString, IsBoolean, MaxLength, MinLength } from 'class-validator';
+
+type AuthCookieSameSite = 'lax' | 'strict' | 'none';
 
 class LoginDto {
   @IsEmail()
@@ -10,6 +12,7 @@ class LoginDto {
 
   @IsString()
   @MinLength(1)
+  @MaxLength(1024)
   password!: string;
 
   @IsOptional() @IsBoolean()
@@ -22,16 +25,16 @@ class PasswordResetRequestDto {
 
 class PasswordResetDto {
   @IsString() @MinLength(32) token!: string;
-  @IsString() @MinLength(12) password!: string;
-  @IsString() @MinLength(12) confirmPassword!: string;
+  @IsString() @MinLength(12) @MaxLength(1024) password!: string;
+  @IsString() @MinLength(12) @MaxLength(1024) confirmPassword!: string;
 }
 
 class FirstLoginPasswordChangeDto {
-  @IsString() @MinLength(1)
+  @IsString() @MinLength(1) @MaxLength(1024)
   currentPassword!: string;
-  @IsString() @MinLength(12)
+  @IsString() @MinLength(12) @MaxLength(1024)
   password!: string;
-  @IsString() @MinLength(12)
+  @IsString() @MinLength(12) @MaxLength(1024)
   confirmPassword!: string;
 }
 
@@ -45,7 +48,7 @@ class ActivateOrganizationInviteDto {
   @IsString() @MinLength(32)
   token!: string;
 
-  @IsString() @MinLength(12)
+  @IsString() @MinLength(12) @MaxLength(1024)
   password!: string;
 }
 
@@ -91,26 +94,27 @@ export class AuthController {
   }
 
   private setCookies(res: Response, accessToken: string, refreshToken: string, rememberMe = true) {
-    // Use 'lax' SameSite to allow cookies in cross-origin requests
-    // This is needed because the frontend (localhost:3000) and backend (localhost:4000)
-    // are on different ports, making them cross-site for SameSite strict
-    const sameSite: 'lax' | 'strict' = 'lax';
-    res.cookie('access_token', accessToken, {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === 'production',
-      sameSite,
-      path: '/',
-      ...(rememberMe ? { maxAge: 15 * 60 * 1000 } : {}),
-    });
+    // Production startup requires an explicit policy. Lax is appropriate for
+    // the documented same-site app/API custom-domain topology; cross-site
+    // cookies require None + Secure and may still be blocked by browser policy.
+    const sameSite = this.cookieSameSite();
+    res.cookie('access_token', accessToken, { ...this.cookieOptions('/', sameSite), ...(rememberMe ? { maxAge: 15 * 60 * 1000 } : {}) });
     // Refresh token path '/auth' ensures it's only sent to auth routes
-    res.cookie('refresh_token', refreshToken, {
+    res.cookie('refresh_token', refreshToken, { ...this.cookieOptions('/auth', sameSite), ...(rememberMe ? { maxAge: 7 * 24 * 60 * 60 * 1000 } : {}) });
+    res.cookie('remember_me', rememberMe ? '1' : '0', { ...this.cookieOptions('/auth', sameSite), ...(rememberMe ? { maxAge: 7 * 24 * 60 * 60 * 1000 } : {}) });
+  }
+
+  private cookieSameSite(): AuthCookieSameSite {
+    return (process.env.AUTH_COOKIE_SAME_SITE as AuthCookieSameSite | undefined) ?? 'lax';
+  }
+
+  private cookieOptions(path: string, sameSite = this.cookieSameSite()) {
+    return {
       httpOnly: true,
-      secure: process.env.NODE_ENV === 'production',
+      secure: process.env.NODE_ENV === 'production' || sameSite === 'none',
       sameSite,
-      path: '/auth',
-      ...(rememberMe ? { maxAge: 7 * 24 * 60 * 60 * 1000 } : {}),
-    });
-    res.cookie('remember_me', rememberMe ? '1' : '0', { httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite, path: '/auth', ...(rememberMe ? { maxAge: 7 * 24 * 60 * 60 * 1000 } : {}) });
+      path,
+    } as const;
   }
 
   @Post('login')
@@ -142,9 +146,10 @@ export class AuthController {
   async resetPassword(@Body() dto: PasswordResetDto, @Req() req: Request, @Res({ passthrough: true }) res: Response) {
     this.rateLimit(req.ip ?? req.socket.remoteAddress ?? 'unknown', 'password-reset-complete');
     const result = await this.auth.resetPassword(dto.token, dto.password, dto.confirmPassword, { ipAddress: req.ip, userAgent: req.headers['user-agent'] });
-    res.clearCookie('access_token', { path: '/', httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'lax' });
-    res.clearCookie('refresh_token', { path: '/auth', httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'lax' });
-    res.clearCookie('remember_me', { path: '/auth', httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'lax' });
+    const sameSite = this.cookieSameSite();
+    res.clearCookie('access_token', this.cookieOptions('/', sameSite));
+    res.clearCookie('refresh_token', this.cookieOptions('/auth', sameSite));
+    res.clearCookie('remember_me', this.cookieOptions('/auth', sameSite));
     return result;
   }
 
@@ -195,34 +200,23 @@ export class AuthController {
     const refreshToken = this.parseCookie(req.headers.cookie, 'refresh_token');
     if (!refreshToken) throw new UnauthorizedException('Missing refresh token');
     const result = await this.auth.refresh(refreshToken);
-    const secure = process.env.NODE_ENV === 'production';
     const rememberMe = this.parseCookie(req.headers.cookie, 'remember_me') === '1';
-    res.cookie('access_token', result.accessToken, {
-      httpOnly: true,
-      secure,
-      sameSite: 'lax',
-      path: '/',
-      ...(rememberMe ? { maxAge: 15 * 60 * 1000 } : {}),
-    });
-    res.cookie('refresh_token', result.refreshToken, {
-      httpOnly: true,
-      secure,
-      sameSite: 'lax',
-      path: '/auth',
-      ...(rememberMe ? { maxAge: 7 * 24 * 60 * 60 * 1000 } : {}),
-    });
-    res.cookie('remember_me', rememberMe ? '1' : '0', { httpOnly: true, secure, sameSite: 'lax', path: '/auth', ...(rememberMe ? { maxAge: 7 * 24 * 60 * 60 * 1000 } : {}) });
+    const sameSite = this.cookieSameSite();
+    res.cookie('access_token', result.accessToken, { ...this.cookieOptions('/', sameSite), ...(rememberMe ? { maxAge: 15 * 60 * 1000 } : {}) });
+    res.cookie('refresh_token', result.refreshToken, { ...this.cookieOptions('/auth', sameSite), ...(rememberMe ? { maxAge: 7 * 24 * 60 * 60 * 1000 } : {}) });
+    res.cookie('remember_me', rememberMe ? '1' : '0', { ...this.cookieOptions('/auth', sameSite), ...(rememberMe ? { maxAge: 7 * 24 * 60 * 60 * 1000 } : {}) });
     return { ok: true };
   }
 
   @Post('logout')
   async logout(@Req() req: Request, @Res({ passthrough: true }) res: Response) {
     const refreshToken = this.parseCookie(req.headers.cookie, 'refresh_token');
-    await this.auth.logout(refreshToken);
-    const secure = process.env.NODE_ENV === 'production';
-    res.clearCookie('access_token', { path: '/', httpOnly: true, secure, sameSite: 'lax' });
-    res.clearCookie('refresh_token', { path: '/auth', httpOnly: true, secure, sameSite: 'lax' });
-    res.clearCookie('remember_me', { path: '/auth', httpOnly: true, secure, sameSite: 'lax' });
+    const accessToken = this.parseCookie(req.headers.cookie, 'access_token') ?? this.bearerToken(req);
+    await this.auth.logout(refreshToken, accessToken);
+    const sameSite = this.cookieSameSite();
+    res.clearCookie('access_token', this.cookieOptions('/', sameSite));
+    res.clearCookie('refresh_token', this.cookieOptions('/auth', sameSite));
+    res.clearCookie('remember_me', this.cookieOptions('/auth', sameSite));
     return { ok: true };
   }
 
@@ -242,5 +236,12 @@ export class AuthController {
     if (!cookieHeader) return undefined;
     const match = cookieHeader.split(';').map((c) => c.trim()).find((c) => c.startsWith(`${name}=`));
     return match ? decodeURIComponent(match.slice(name.length + 1)) : undefined;
+  }
+
+  private bearerToken(req: Request): string | undefined {
+    const authorization = req.headers.authorization;
+    return typeof authorization === 'string' && authorization.startsWith('Bearer ')
+      ? authorization.slice(7)
+      : undefined;
   }
 }
