@@ -39,7 +39,7 @@ export interface MeResponse {
 }
 
 export class AuthError extends Error {
-  constructor(message: string) {
+  constructor(message: string, readonly status?: number) {
     super(message);
     this.name = 'AuthError';
   }
@@ -76,6 +76,9 @@ function mapMe(body: unknown): AuthUser {
 }
 
 export async function login(email: string, password: string, rememberMe = true): Promise<AuthUser> {
+  // A prior account may be active in this browser. End it before asking the
+  // server to issue the next role's session, so old cookies cannot win a race.
+  await logout();
   const res = await fetch(`${API_BASE_URL}/auth/login`, {
     method: 'POST',
     credentials: 'include',
@@ -166,7 +169,8 @@ export async function logout(): Promise<void> {
 export async function fetchMe(): Promise<AuthUser> {
   const res = await apiFetch('/auth/me');
   if (!res.ok) {
-    throw new AuthError('Unauthenticated');
+    const message = res.status === 403 ? 'The signed-in account is not authorized for this route.' : res.status === 401 ? 'Unauthenticated' : `Unable to verify the session (HTTP ${res.status}).`;
+    throw new AuthError(message, res.status);
   }
   const body: MeResponse = (await res.json()) as MeResponse;
   return mapMe(body);

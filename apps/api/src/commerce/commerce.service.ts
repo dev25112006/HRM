@@ -7,12 +7,12 @@ import { randomToken, sha256 } from '../auth/crypto';
 import { getSubscriptionLifecycle } from '../auth/subscription-lifecycle';
 import { PayuFields, payuCommandHash, payuRequestHash, payuResponseHash, safelyMatchesPayuHash } from './payu-hash';
 import { assertSellablePlan, validatePlanEntitlements } from '../platform/plan-configuration';
-import { calculateMonthlyTotalMinor, getConfiguredUserLimit, getPerUserMonthlyFeeMinor } from '../platform/subscription-billing';
+import { calculateBillingTotalMinor, getConfiguredEmployeeLimit, getConfiguredUserLimit, getPerUserMonthlyFeeMinor } from '../platform/subscription-billing';
 import { findLatestPlanChange, parseScheduledDowngrade } from '../platform/scheduled-plan-change';
 
 type NewOrder = { productSlug: string; planKey: string; interval: 'MONTHLY' | 'YEARLY' | 'ONE_TIME'; currency: string; organizationName: string; organizationSlug: string; ownerName: string; ownerEmail: string };
 type PaymentEvent = { eventId: string; paymentId: string; orderId: string; status: 'SUCCEEDED' | 'FAILED' | 'CANCELLED'; amountMinor: number; currency: string };
-type SubscriptionCheckoutAction = 'SUBSCRIBE' | 'RENEW' | 'UPGRADE';
+type SubscriptionCheckoutAction = 'SUBSCRIBE' | 'RENEW' | 'UPGRADE' | 'SWITCH_CYCLE';
 
 function addBillingInterval(start: Date, interval: BillingInterval): Date {
   const result = new Date(start);
@@ -51,10 +51,43 @@ function outboxPollErrorDiagnostics(error: unknown) {
     P2024: 'Database connection pool timed out.',
   };
 
+  let p2028Message: string | undefined;
+  if (errorCode === 'P2028') {
+    const errorMessage = error instanceof Error ? error.message : '';
+    const metadata = error && typeof error === 'object' && 'meta' in error
+      ? (error as { meta?: unknown }).meta
+      : undefined;
+    const metadataRecord = metadata && typeof metadata === 'object' && !Array.isArray(metadata)
+      ? metadata as Record<string, unknown>
+      : undefined;
+    // Inspect only Prisma's known descriptive fields. Never serialize metadata or
+    // include any portion of these strings in the returned diagnostic.
+    const lifecycleText = [
+      errorMessage,
+      metadataRecord?.error,
+      metadataRecord?.cause,
+    ].filter((value): value is string => typeof value === 'string').join(' ');
+
+    if (
+      /\b(?:unable|cannot|could not|failed) to start (?:an? )?(?:interactive )?transaction\b/i.test(lifecycleText)
+      && /\b(?:given time|max[ -]?wait|wait(?:ing)? timeout|timed out while waiting)\b/i.test(lifecycleText)
+    ) {
+      p2028Message = 'Interactive transaction could not start before maxWait.';
+    } else if (
+      /\btransaction (?:was )?already closed\b|\btransaction.*\bexpired\b|\bexpired transaction\b/i.test(lifecycleText)
+    ) {
+      p2028Message = 'Interactive transaction was already closed or expired.';
+    } else {
+      p2028Message = 'Other or unrecognized transaction lifecycle failure.';
+    }
+  }
+
   return {
     errorName,
     ...(errorCode ? { errorCode } : {}),
-    message: errorCode ? (safeMessages[errorCode] ?? 'Database operation failed.') : 'Database operation failed.',
+    message: errorCode === 'P2028'
+      ? p2028Message
+      : errorCode ? (safeMessages[errorCode] ?? 'Database operation failed.') : 'Database operation failed.',
   };
 }
 
@@ -145,7 +178,7 @@ export class CommerceService implements OnModuleInit, OnModuleDestroy {
   }
 
   async products() {
-    return this.prisma.product.findMany({ where: { isActive: true, slug: 'hrm' }, orderBy: { name: 'asc' }, include: { plans: { where: { key: { in: ['professional', 'enterprise'] }, isActive: true }, include: { prices: { where: { isActive: true, currency: 'INR', billingInterval: 'MONTHLY' }, orderBy: { version: 'desc' } } } } } });
+    return this.prisma.product.findMany({ where: { isActive: true, slug: 'hrm' }, orderBy: { name: 'asc' }, include: { plans: { where: { key: { in: ['professional', 'enterprise'] }, isActive: true }, include: { prices: { where: { isActive: true, currency: 'INR', billingInterval: { in: ['MONTHLY', 'YEARLY'] } }, orderBy: [{ billingInterval: 'asc' }, { version: 'desc' }] } } } } });
   }
 
   async adminProducts() {
@@ -154,7 +187,7 @@ export class CommerceService implements OnModuleInit, OnModuleDestroy {
 
   async productPlans(slug: string) {
     if (slug !== 'hrm') throw new NotFoundException('PRODUCT_NOT_FOUND');
-    const product = await this.prisma.product.findFirst({ where: { slug, isActive: true }, include: { plans: { where: { key: { in: ['professional', 'enterprise'] }, isActive: true }, include: { prices: { where: { isActive: true, currency: 'INR', billingInterval: 'MONTHLY' }, orderBy: { version: 'desc' } } } } } });
+    const product = await this.prisma.product.findFirst({ where: { slug, isActive: true }, include: { plans: { where: { key: { in: ['professional', 'enterprise'] }, isActive: true }, include: { prices: { where: { isActive: true, currency: 'INR', billingInterval: { in: ['MONTHLY', 'YEARLY'] } }, orderBy: [{ billingInterval: 'asc' }, { version: 'desc' }] } } } } });
     if (!product) throw new NotFoundException('PRODUCT_NOT_FOUND');
     return product;
   }
@@ -187,7 +220,7 @@ export class CommerceService implements OnModuleInit, OnModuleDestroy {
   }
 
   async createPrice(planId: string, input: { amountMinor: number; currency: string; interval: 'MONTHLY' | 'YEARLY' | 'ONE_TIME' }, actorId: string) {
-    if (!Number.isSafeInteger(input.amountMinor) || input.amountMinor <= 0 || input.interval !== 'MONTHLY' || input.currency.toUpperCase() !== 'INR') throw new BadRequestException('People Pilot plan prices must be positive monthly INR amounts');
+    if (!Number.isSafeInteger(input.amountMinor) || input.amountMinor <= 0 || !['MONTHLY', 'YEARLY'].includes(input.interval) || input.currency.toUpperCase() !== 'INR') throw new BadRequestException('People Pilot plan prices must be positive monthly or yearly INR amounts');
     const currency = input.currency.toUpperCase();
     try {
       return await this.prisma.$transaction(async (tx) => {
@@ -203,7 +236,7 @@ export class CommerceService implements OnModuleInit, OnModuleDestroy {
       });
     } catch (error) {
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
-        throw new ConflictException('A monthly price version was created concurrently. Refresh the plan and try again.');
+        throw new ConflictException('A price version was created concurrently. Refresh the plan and try again.');
       }
       throw error;
     }
@@ -233,7 +266,7 @@ export class CommerceService implements OnModuleInit, OnModuleDestroy {
   async createOrder(input: NewOrder, idempotencyKey: string) {
     const key = idempotencyKey.trim();
     if (key.length < 8 || key.length > 120) throw new BadRequestException('INVALID_IDEMPOTENCY_KEY');
-    if (input.productSlug !== 'hrm' || !['professional', 'enterprise'].includes(input.planKey.toLowerCase()) || input.interval !== 'MONTHLY' || input.currency.toUpperCase() !== 'INR') throw new BadRequestException('Only monthly INR Professional and Enterprise subscriptions are available');
+    if (input.productSlug !== 'hrm' || !['professional', 'enterprise'].includes(input.planKey.toLowerCase()) || !['MONTHLY', 'YEARLY'].includes(input.interval) || input.currency.toUpperCase() !== 'INR') throw new BadRequestException('Only monthly or yearly INR Professional and Enterprise subscriptions are available');
     const existing = await this.prisma.commerceOrder.findUnique({ where: { idempotencyKey: key } });
     const requestHash = createHash('sha256').update(JSON.stringify({ ...input, ownerEmail: input.ownerEmail.trim().toLowerCase(), currency: input.currency.toUpperCase() })).digest('hex');
     const accessSecret = process.env.ORDER_ACCESS_SECRET ?? process.env.JWT_SECRET;
@@ -247,13 +280,14 @@ export class CommerceService implements OnModuleInit, OnModuleDestroy {
     const price = plan?.prices[0];
     if (!plan?.product || !price) throw new NotFoundException('PLAN_OR_PRICE_NOT_AVAILABLE');
     const perUserMonthlyFeeMinor = getPerUserMonthlyFeeMinor(plan.entitlements);
-    const amountMinor = calculateMonthlyTotalMinor(price.amountMinor, perUserMonthlyFeeMinor, 1); // The first organization admin is included.
+    if (price.billingInterval !== BillingInterval.MONTHLY && price.billingInterval !== BillingInterval.YEARLY) throw new BadRequestException('SUBSCRIPTION_REQUIRES_MONTHLY_OR_YEARLY_PRICE');
+    const amountMinor = calculateBillingTotalMinor(price.amountMinor, perUserMonthlyFeeMinor, 1, price.billingInterval);
     const catalogProduct = plan.product;
     const email = input.ownerEmail.trim().toLowerCase();
     const account = await this.prisma.user.findUnique({ where: { email } });
     if (account && (!account.isActive || !account.emailVerified || !account.passwordHash)) throw new ConflictException('OWNER_ACCOUNT_NOT_READY');
     const customer = await this.prisma.commerceCustomer.upsert({ where: { email }, create: { email, name: input.ownerName.trim() }, update: { name: input.ownerName.trim() } });
-    const snapshot = { requestHash, planKey: plan.key, planName: plan.name, productSlug: catalogProduct.slug, billingInterval: price.billingInterval, flatMonthlyFeeMinor: price.amountMinor, perUserMonthlyFeeMinor, billableUsers: 1, amountMinor, currency: price.currency, entitlements: plan.entitlements ?? {} };
+    const snapshot = { requestHash, planKey: plan.key, planName: plan.name, productSlug: catalogProduct.slug, billingInterval: price.billingInterval, flatMonthlyFeeMinor: price.amountMinor, flatPriceMinor: price.amountMinor, perUserMonthlyFeeMinor, billableUsers: 1, amountMinor, currency: price.currency, entitlements: plan.entitlements ?? {} };
     try {
       const id = randomUUID();
       const accessToken = createHmac('sha256', accessSecret).update(`${id}:${key}`).digest('hex');
@@ -277,7 +311,7 @@ export class CommerceService implements OnModuleInit, OnModuleDestroy {
 
   async createSubscriptionCheckoutSession(
     user: { sub: string; email: string; orgId: string | null; role: string | null; permissions: string[] },
-    input: { planKey: string; priceId: string; action: SubscriptionCheckoutAction },
+    input: { planKey: string; priceId: string; interval: 'MONTHLY' | 'YEARLY'; action: SubscriptionCheckoutAction },
     suppliedIdempotencyKey?: string,
   ) {
     if (!user.orgId || user.role !== 'org_admin' || !user.permissions.includes('subscriptions.billing.manage')) {
@@ -296,17 +330,21 @@ export class CommerceService implements OnModuleInit, OnModuleDestroy {
       this.prisma.tenantSubscription.findUnique({ where: { organizationId }, include: { plan: true, price: true } }),
     ]);
     if (!organization || !actor) throw new NotFoundException('ORGANIZATION_OR_BILLING_USER_NOT_FOUND');
-    const plan = await this.prisma.subscriptionPlan.findFirst({ where: { key: { in: ['professional', 'enterprise'] }, isActive: true, product: { slug: 'hrm', isActive: true } }, include: { product: true } });
-    if (!plan || plan.key !== input.planKey) throw new NotFoundException('SUBSCRIPTION_PLAN_UNAVAILABLE');
+    const plan = await this.prisma.subscriptionPlan.findFirst({ where: { key: input.planKey, isActive: true, product: { slug: 'hrm', isActive: true } }, include: { product: true } });
+    if (!plan) throw new NotFoundException('SUBSCRIPTION_PLAN_UNAVAILABLE');
     const price = await this.prisma.planPrice.findFirst({ where: { id: input.priceId, planId: plan.id, isActive: true, currency: 'INR' } });
     if (!price || price.amountMinor <= 0) throw new BadRequestException('ACTIVE_INR_PRICE_REQUIRED');
-    if (price.billingInterval !== BillingInterval.MONTHLY) throw new BadRequestException('PEOPLE_PILOT_PLANS_REQUIRE_MONTHLY_PRICING');
+    if (price.billingInterval !== BillingInterval.MONTHLY && price.billingInterval !== BillingInterval.YEARLY) throw new BadRequestException('SUBSCRIPTION_REQUIRES_MONTHLY_OR_YEARLY_PRICE');
+    if (price.billingInterval !== input.interval) throw new BadRequestException('SELECTED_PRICE_INTERVAL_MISMATCH');
 
     const billableUsers = await this.prisma.organizationMembership.count({ where: { organizationId, user: { deletedAt: null, platformRoleId: null } } });
     const userLimit = getConfiguredUserLimit(plan.entitlements);
     if (userLimit !== null && billableUsers > userLimit) throw new BadRequestException(`This workspace has ${billableUsers} registered users, above the ${userLimit}-seat limit. Remove memberships or select a plan with enough seats before checkout.`);
+    const employeeCount = await this.prisma.organizationMembership.count({ where: { organizationId, role: { key: 'employee' }, user: { deletedAt: null, platformRoleId: null, OR: [{ employeeProfiles: { none: { organizationId } } }, { employeeProfiles: { some: { organizationId, deletedAt: null } } }] } } });
+    const employeeLimit = getConfiguredEmployeeLimit(plan.entitlements);
+    if (employeeLimit !== null && employeeCount > employeeLimit) throw new BadRequestException(`This workspace has ${employeeCount} employees, above the ${employeeLimit}-employee limit. Remove or deactivate employee records before checkout.`);
     const perUserMonthlyFeeMinor = getPerUserMonthlyFeeMinor(plan.entitlements);
-    const amountMinor = calculateMonthlyTotalMinor(price.amountMinor, perUserMonthlyFeeMinor, billableUsers);
+    const amountMinor = calculateBillingTotalMinor(price.amountMinor, perUserMonthlyFeeMinor, billableUsers, price.billingInterval);
 
     const lifecycle = current ? getSubscriptionLifecycle(current) : null;
     const latestChange = current ? await findLatestPlanChange(this.prisma, organizationId, current.id) : null;
@@ -322,6 +360,15 @@ export class CommerceService implements OnModuleInit, OnModuleDestroy {
       const renewable = Boolean(current && lifecycle && ['ACTIVE', 'PAST_DUE'].includes(lifecycle.effectiveStatus) && (current.planId === plan.id || isScheduledTarget) && current.endsAt);
       if (!renewable) throw new ConflictException('RENEWAL_REQUIRES_THE_CURRENT_PLAN_AND_AN_EXPIRING_OR_OVERDUE_SUBSCRIPTION');
       if (isScheduledTarget && scheduledDowngrade!.seatLimit !== null && billableUsers > scheduledDowngrade!.seatLimit) throw new BadRequestException(`This workspace has ${billableUsers} registered users, above the ${scheduledDowngrade!.targetPlanName} limit of ${scheduledDowngrade!.seatLimit}. Remove memberships before renewal. No users will be deleted automatically.`);
+      if (isScheduledTarget && scheduledDowngrade!.employeeLimit !== null && employeeCount > scheduledDowngrade!.employeeLimit) throw new BadRequestException(`This workspace has ${employeeCount} employees, above the ${scheduledDowngrade!.targetPlanName} limit of ${scheduledDowngrade!.employeeLimit}. Reduce employee records before renewal.`);
+      if (!isScheduledTarget && current?.price?.billingInterval !== price.billingInterval) throw new BadRequestException('RENEWAL_REQUIRES_THE_CURRENT_BILLING_INTERVAL');
+    } else if (input.action === 'SWITCH_CYCLE') {
+      if (!current || !lifecycle || lifecycle.effectiveStatus !== 'ACTIVE' || current.status !== SubscriptionStatus.ACTIVE) {
+        throw new ConflictException('BILLING_CYCLE_SWITCH_REQUIRES_AN_ACTIVE_SUBSCRIPTION');
+      }
+      if (plan.id !== current.planId || !current.price || current.price.currency !== price.currency || current.price.billingInterval === price.billingInterval) {
+        throw new BadRequestException('BILLING_CYCLE_SWITCH_REQUIRES_THE_CURRENT_PLAN_AND_A_DIFFERENT_BILLING_INTERVAL');
+      }
     } else {
       if (!current || !lifecycle || lifecycle.effectiveStatus !== 'ACTIVE' || current.status !== SubscriptionStatus.ACTIVE) {
         throw new ConflictException('UPGRADE_REQUIRES_AN_ACTIVE_SUBSCRIPTION');
@@ -352,7 +399,7 @@ export class CommerceService implements OnModuleInit, OnModuleDestroy {
       organizationId, subscriptionId: current?.id ?? null, currentPlanId: current?.planId ?? null, currentPriceId: current?.priceId ?? null,
       planId: plan.id, planKey: plan.key, planName: plan.name, priceId: price.id,
       amountMinor, catalogAmountMinor: price.amountMinor, currentCycleAmountMinor: current?.price?.amountMinor ?? null,
-      billableUsers, perUserMonthlyFeeMinor,
+      billableUsers, billableEmployees: employeeCount, employeeLimit, perUserMonthlyFeeMinor,
       currency: price.currency, billingInterval: price.billingInterval,
       scheduledChangeEventId: input.action === 'RENEW' && scheduledDowngrade?.targetPlanId === plan.id ? scheduledDowngrade.eventId : null,
       entitlements: plan.entitlements ?? {}, tierRank: plan.tierRank,
@@ -486,7 +533,7 @@ export class CommerceService implements OnModuleInit, OnModuleDestroy {
       purpose?: string; action?: SubscriptionCheckoutAction; organizationId?: string; subscriptionId?: string | null;
       scheduledChangeEventId?: string | null;
       currentPlanId?: string | null; currentPriceId?: string | null; planId?: string; priceId?: string;
-      amountMinor?: number; catalogAmountMinor?: number; currentCycleAmountMinor?: number | null; billableUsers?: number; perUserMonthlyFeeMinor?: number;
+      amountMinor?: number; catalogAmountMinor?: number; currentCycleAmountMinor?: number | null; billableUsers?: number; billableEmployees?: number; employeeLimit?: number | null; perUserMonthlyFeeMinor?: number;
       currency?: string; billingInterval?: BillingInterval; entitlements?: Prisma.InputJsonValue; initiatedByUserId?: string;
     };
     if (snapshot.purpose !== 'ORGANIZATION_SUBSCRIPTION' || !order.organizationId || order.organizationId !== snapshot.organizationId ||
@@ -501,9 +548,13 @@ export class CommerceService implements OnModuleInit, OnModuleDestroy {
       catalogPrice.currency !== snapshot.currency || catalogPrice.billingInterval !== snapshot.billingInterval ||
       !targetPlanRecord || getPerUserMonthlyFeeMinor(targetPlanRecord.entitlements) !== snapshot.perUserMonthlyFeeMinor ||
       !Number.isSafeInteger(snapshot.billableUsers) || snapshot.billableUsers! < 0 ||
-      calculateMonthlyTotalMinor(catalogPrice.amountMinor, snapshot.perUserMonthlyFeeMinor ?? 0, snapshot.billableUsers ?? 0) !== snapshot.amountMinor) {
+      !['MONTHLY', 'YEARLY'].includes(snapshot.billingInterval) ||
+      calculateBillingTotalMinor(catalogPrice.amountMinor, snapshot.perUserMonthlyFeeMinor ?? 0, snapshot.billableUsers ?? 0, snapshot.billingInterval as 'MONTHLY' | 'YEARLY') !== snapshot.amountMinor) {
       throw new ConflictException('SUBSCRIPTION_ORDER_CATALOG_MISMATCH');
     }
+    const employeeCount = await tx.organizationMembership.count({ where: { organizationId: order.organizationId, role: { key: 'employee' }, user: { deletedAt: null, platformRoleId: null, OR: [{ employeeProfiles: { none: { organizationId: order.organizationId } } }, { employeeProfiles: { some: { organizationId: order.organizationId, deletedAt: null } } }] } } });
+    const employeeLimit = getConfiguredEmployeeLimit(snapshot.entitlements);
+    if (employeeLimit !== null && employeeCount > employeeLimit) throw new ConflictException('SUBSCRIPTION_EMPLOYEE_LIMIT_EXCEEDED');
     const current = await tx.tenantSubscription.findUnique({ where: { organizationId: order.organizationId }, include: { plan: true, price: true } });
     if ((current?.id ?? null) !== (snapshot.subscriptionId ?? null)) throw new ConflictException('SUBSCRIPTION_CHANGED_WHILE_PAYMENT_WAS_PENDING');
 
@@ -525,13 +576,19 @@ export class CommerceService implements OnModuleInit, OnModuleDestroy {
       endsAt = addBillingInterval(startsAt, snapshot.billingInterval);
     } else if (snapshot.action === 'UPGRADE') {
       if (!current || current.planId !== snapshot.currentPlanId || current.priceId !== snapshot.currentPriceId ||
-        !current.price || snapshot.amountMinor !== calculateMonthlyTotalMinor(snapshot.catalogAmountMinor!, snapshot.perUserMonthlyFeeMinor ?? 0, snapshot.billableUsers ?? 0)) {
+        !current.price || snapshot.amountMinor !== calculateBillingTotalMinor(snapshot.catalogAmountMinor!, snapshot.perUserMonthlyFeeMinor ?? 0, snapshot.billableUsers ?? 0, snapshot.billingInterval as 'MONTHLY' | 'YEARLY')) {
         throw new ConflictException('SUBSCRIPTION_UPGRADE_TARGET_CHANGED');
       }
       const targetPlan = await tx.subscriptionPlan.findUnique({ where: { id: snapshot.planId } });
       if (!targetPlan || targetPlan.tierRank <= current.plan.tierRank) throw new ConflictException('SUBSCRIPTION_UPGRADE_RANK_CHANGED');
       startsAt = current.startsAt;
       endsAt = current.endsAt;
+    } else if (snapshot.action === 'SWITCH_CYCLE') {
+      if (!current || current.planId !== snapshot.currentPlanId || current.priceId !== snapshot.currentPriceId || current.planId !== snapshot.planId || !current.price || current.price.billingInterval === snapshot.billingInterval || current.price.currency !== snapshot.currency || snapshot.amountMinor !== calculateBillingTotalMinor(snapshot.catalogAmountMinor!, snapshot.perUserMonthlyFeeMinor ?? 0, snapshot.billableUsers ?? 0, snapshot.billingInterval as 'MONTHLY' | 'YEARLY')) {
+        throw new ConflictException('SUBSCRIPTION_BILLING_CYCLE_TARGET_CHANGED');
+      }
+      startsAt = now;
+      endsAt = addBillingInterval(now, snapshot.billingInterval);
     } else if (current && current.status !== SubscriptionStatus.TRIAL && current.status !== SubscriptionStatus.CANCELLED) {
       throw new ConflictException('SUBSCRIPTION_CANNOT_BE_CONVERTED');
     }
@@ -688,28 +745,35 @@ export class CommerceService implements OnModuleInit, OnModuleDestroy {
     if (this.polling || this.stopping) return;
     this.polling = true;
     let pollSucceeded = false;
-    let pollStage: OutboxPollStage = 'transaction_start';
-    let pollTransactionFinished = false;
+    let pollStage: OutboxPollStage = 'query_claim';
     try {
-      const job = await this.prisma.$transaction(async (tx) => {
-        pollStage = 'query_claim';
-        const staleLock = new Date(Date.now() - 5 * 60 * 1000);
-        const candidate = await tx.commerceOutbox.findFirst({ where: { OR: [{ status: { in: [OutboxStatus.PENDING, OutboxStatus.RETRY_WAIT] }, nextAttemptAt: { lte: new Date() } }, { status: OutboxStatus.PROCESSING, lockedAt: { lt: staleLock } }] }, orderBy: { createdAt: 'asc' } });
-        if (!candidate) {
-          pollStage = 'commit';
-          return null;
-        }
-        const claimed = await tx.commerceOutbox.updateMany({ where: { id: candidate.id, status: candidate.status, lockedAt: candidate.lockedAt }, data: { status: OutboxStatus.PROCESSING, lockedAt: new Date(), attempts: { increment: 1 } } });
-        if (claimed.count !== 1) {
-          pollStage = 'commit';
-          return null;
-        }
-        pollStage = 'fetch';
-        const claimedJob = await tx.commerceOutbox.findUnique({ where: { id: candidate.id }, include: { order: { include: { plan: true } } } });
-        pollStage = 'commit';
-        return claimedJob;
-      });
-      pollTransactionFinished = true;
+      // Claim the oldest eligible job in one PostgreSQL statement. SKIP LOCKED
+      // lets multiple API instances poll safely without competing for an
+      // interactive transaction connection or claiming the same row.
+      const claimed = await this.prisma.$queryRaw<Array<{ id: string }>>(Prisma.sql`
+        WITH candidate AS MATERIALIZED (
+          SELECT "id"
+          FROM "CommerceOutbox"
+          WHERE (
+            ("status" IN (${OutboxStatus.PENDING}::"OutboxStatus", ${OutboxStatus.RETRY_WAIT}::"OutboxStatus") AND "nextAttemptAt" <= NOW())
+            OR ("status" = ${OutboxStatus.PROCESSING}::"OutboxStatus" AND "lockedAt" < ${new Date(Date.now() - 5 * 60 * 1000)})
+          )
+          ORDER BY "createdAt" ASC
+          LIMIT 1
+          FOR UPDATE SKIP LOCKED
+        )
+        UPDATE "CommerceOutbox" AS outbox
+        SET "status" = ${OutboxStatus.PROCESSING}::"OutboxStatus",
+            "lockedAt" = NOW(),
+            "attempts" = outbox."attempts" + 1
+        FROM candidate
+        WHERE outbox."id" = candidate."id"
+        RETURNING outbox."id"
+      `);
+      pollStage = 'fetch';
+      const job = claimed[0]
+        ? await this.prisma.commerceOutbox.findUnique({ where: { id: claimed[0].id }, include: { order: { include: { plan: true } } } })
+        : null;
       if (this.lastPollFailure) {
         this.logger.log(JSON.stringify({ event: 'commerce.outbox.poll.recovered' }));
         this.lastPollFailure = undefined;
@@ -751,7 +815,7 @@ export class CommerceService implements OnModuleInit, OnModuleDestroy {
         this.logger.error(JSON.stringify({
           event: 'commerce.outbox.poll.failed',
           reason,
-          ...(pollTransactionFinished ? {} : { stage: pollStage }),
+          stage: pollStage,
           ...outboxPollErrorDiagnostics(error),
           action: missingTable ? 'Apply pending Prisma migrations before processing commerce events.' : undefined,
         }));

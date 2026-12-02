@@ -3,6 +3,8 @@
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { AuthUser } from '@/lib/auth';
+import { BrandLogo } from '@/components/branding/BrandLogo';
+import { GraduationCap, LifeBuoy, Laptop } from 'lucide-react';
 import {
   IconDashboard,
   IconEmployees,
@@ -34,6 +36,9 @@ const mainNav: NavItem[] = [
   { href: '/recruitment', label: 'Recruitment', icon: IconRecruitment, permission: 'recruitment.view.dashboard', module: 'recruitment' },
   { href: '/vendors', label: 'Vendors', icon: IconVendors, permission: 'vendors.view', module: 'vendors' },
   { href: '/reports', label: 'Reports', icon: IconReports, permission: 'reports.view', module: 'reports' },
+  { href: '/assets', label: 'Asset Management', icon: Laptop, permission: 'assets.manage', module: 'asset-management' },
+  { href: '/helpdesk', label: 'Employee Helpdesk', icon: LifeBuoy, permission: 'helpdesk.manage', module: 'employee-helpdesk' },
+  { href: '/training', label: 'Training & Development', icon: GraduationCap, permission: 'training.manage', module: 'training-development' },
 ];
 
 const settingsNav: NavItem[] = [
@@ -63,7 +68,7 @@ export function Sidebar({
     return pathname.startsWith(href);
   };
 
-  const employeeNav: NavItem[] = [
+  const employeePrimaryNav: NavItem[] = [
     { href: '/employee/dashboard', label: 'Dashboard', icon: IconDashboard, module: 'dashboard' },
     { href: '/employee/profile', label: 'My Profile', icon: IconEmployees, module: 'employees' },
     { href: '/attendance', label: 'Attendance', icon: IconAttendance, module: 'attendance' },
@@ -71,11 +76,17 @@ export function Sidebar({
     { href: '/payroll', label: 'Payslips', icon: IconPayroll, module: 'payroll' },
     { href: '/documents', label: 'Documents', icon: IconEmployees, module: 'documents' },
     { href: '/reports', label: 'My Reports', icon: IconReports, module: 'reports' },
+    { href: '/assets', label: 'Asset Management', icon: Laptop, module: 'asset-management' },
+    { href: '/helpdesk', label: 'Helpdesk', icon: LifeBuoy, module: 'employee-helpdesk' },
+    { href: '/training', label: 'Training & Development', icon: GraduationCap, module: 'training-development' },
   ];
   const entitled = (module: string) => user?.planModules == null || user.planModules.includes(module);
+  const hasNavigationPermission = (item: NavItem) => !item.permission
+    || user?.permissions.includes(item.permission)
+    || (item.href === '/reports' && user?.role === 'platform_admin' && user.permissions.includes('platform.tenants.view'));
   const navigation = user?.role === 'employee'
-    ? employeeNav.filter((item) => !item.module || entitled(item.module))
-    : [...mainNav.filter((item) => (!item.permission || user?.permissions.includes(item.permission)) && (!item.module || entitled(item.module))),
+    ? employeePrimaryNav.filter((item) => !item.module || entitled(item.module))
+    : [...mainNav.filter((item) => hasNavigationPermission(item) && (!item.module || entitled(item.module))),
       ...(user && ['org_admin', 'hr_manager'].includes(user.role ?? '') && user.permissions.includes('subscriptions.view')
         ? [{ href: '/subscription', label: 'Subscription', icon: IconSettings } as NavItem]
         : []),
@@ -88,11 +99,12 @@ export function Sidebar({
       <aside
         className={`fixed inset-y-0 left-0 z-40 flex shrink-0 flex-col bg-sidebar text-sidebar-foreground shadow-xl transition-all duration-200 md:static md:translate-x-0 ${open ? 'translate-x-0' : '-translate-x-full'} ${collapsed ? 'w-64 md:w-16' : 'w-64'}`}>
         <div className={`flex h-16 items-center gap-3 border-b border-white/10 ${collapsed ? 'justify-center px-1' : 'px-5'}`}>
-          <span className={`flex h-9 w-9 items-center justify-center rounded-lg bg-brand-600 text-sm font-bold text-white shadow-sm ${collapsed ? 'md:hidden' : ''}`}>
-            H
-          </span>
+          <BrandLogo
+            className={`rounded-md ${collapsed ? 'h-4 w-14 md:h-4 md:w-14' : 'h-11 w-44'} ${collapsed ? 'md:mx-auto' : ''}`}
+            label
+            priority
+          />
           <div className={`min-w-0 ${collapsed ? 'md:hidden' : ''}`}>
-              <p className="truncate text-sm font-semibold tracking-tight text-white">People Pilot</p>
               <p className="truncate text-xs text-slate-400">{user?.organization?.name ?? 'Acme Corp.'}</p>
           </div>
           {onToggleCollapse && (

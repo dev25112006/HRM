@@ -13,7 +13,7 @@ describe('staging demo organization provisioning', () => {
     const tx = {
       platformSetting: { findUnique: markerFind, create: jest.fn().mockResolvedValue({}) },
       permission: { findMany: jest.fn().mockResolvedValue([
-        ...['employees.view', 'employees.create', 'employees.update', 'employees.deactivate', 'attendance.view', 'attendance.manage', 'attendance.report', 'leave.view', 'leave.request', 'leave.approve', 'leave.manage.balances', 'leave.manage.types', 'recruitment.view.dashboard', 'recruitment.view.job-openings', 'recruitment.manage.job-openings', 'recruitment.view.candidates', 'recruitment.manage.candidates', 'recruitment.view.applications', 'recruitment.manage.applications', 'recruitment.view.interviews', 'recruitment.manage.interviews', 'recruitment.view.offers', 'payroll.view', 'payroll.manage.salary', 'payroll.manage.periods', 'payroll.calculate', 'payroll.review', 'vendors.view', 'vendors.manage', 'documents.self', 'documents.view', 'documents.upload', 'documents.review', 'documents.requirements.manage', 'documents.sensitive.view', 'attendance.checkin', 'attendance.checkout', 'platform.tenants.manage', 'platform.plans.manage'].map((key) => ({ id: `perm-${key}`, key })),
+        ...['reports.view', 'employees.view', 'employees.create', 'employees.update', 'employees.deactivate', 'attendance.view', 'attendance.manage', 'attendance.report', 'leave.view', 'leave.request', 'leave.approve', 'leave.manage.balances', 'leave.manage.types', 'recruitment.view.dashboard', 'recruitment.view.job-openings', 'recruitment.manage.job-openings', 'recruitment.view.candidates', 'recruitment.manage.candidates', 'recruitment.view.applications', 'recruitment.manage.applications', 'recruitment.view.interviews', 'recruitment.manage.interviews', 'recruitment.view.offers', 'payroll.view', 'payroll.manage.salary', 'payroll.manage.periods', 'payroll.calculate', 'payroll.review', 'vendors.view', 'vendors.manage', 'documents.self', 'documents.view', 'documents.upload', 'documents.review', 'documents.requirements.manage', 'documents.sensitive.view', 'attendance.checkin', 'attendance.checkout', 'training.self', 'training.manage', 'helpdesk.self', 'helpdesk.manage', 'helpdesk.internal', 'assets.self', 'assets.manage', 'ai.chat', 'platform.tenants.manage', 'platform.plans.manage'].map((key) => ({ id: `perm-${key}`, key })),
       ]) },
       organization: { findMany: jest.fn().mockResolvedValue([]), create: jest.fn().mockImplementation(({ data }) => Promise.resolve({ id: data.slug.includes('professional') ? 'org-professional' : 'org-enterprise', ...data })) },
       user: { findFirst: jest.fn().mockResolvedValue(null), create: jest.fn().mockImplementation(({ data }) => Promise.resolve({ id: `user-${++id}`, ...data })) },
@@ -45,8 +45,8 @@ describe('staging demo organization provisioning', () => {
     expect(tx.organizationMembership.create).toHaveBeenCalledTimes(6);
     expect(tx.employeeProfile.create).toHaveBeenCalledTimes(6);
     expect(tx.rolePermission.createMany.mock.calls.flatMap(([input]) => input.data).some(({ permissionId }: { permissionId: string }) => permissionId.startsWith('perm-platform.'))).toBe(false);
-    expect(service.createStagingDemoTrial).toHaveBeenNthCalledWith(1, expect.anything(), 'org-professional', 'professional', 10);
-    expect(service.createStagingDemoTrial).toHaveBeenNthCalledWith(2, expect.anything(), 'org-enterprise', 'enterprise', 50);
+    expect(service.createStagingDemoTrial).toHaveBeenNthCalledWith(1, expect.anything(), 'org-professional', 'professional', 15);
+    expect(service.createStagingDemoTrial).toHaveBeenNthCalledWith(2, expect.anything(), 'org-enterprise', 'enterprise', 60);
     expect(tx.platformSetting.create).toHaveBeenCalledTimes(1);
   });
 });

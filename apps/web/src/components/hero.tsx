@@ -25,7 +25,7 @@ export function Hero() {
           </h1>
 
           <p className="text-lg lg:text-xl text-muted-foreground mb-6 max-w-2xl">
-            Hybrid HRM simplifies employee management, attendance tracking, leave
+            People Pilot simplifies employee management, attendance tracking, leave
             management, payroll processing, recruitment, and overall workforce
             operations into a single intelligent platform.
           </p>

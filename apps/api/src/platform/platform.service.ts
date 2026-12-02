@@ -9,7 +9,7 @@ import { CommerceService } from '../commerce/commerce.service';
 import { CreateProvisionedAdminDto } from './dto/manual-provisioning.dto';
 import { PlatformOrganizationsQueryDto } from './dto/platform-organizations-query.dto';
 import { PlatformSubscriptionsQueryDto } from './dto/platform-subscriptions-query.dto';
-import { calculateMonthlyTotalMinor, getConfiguredUserLimit, getPerUserMonthlyFeeMinor } from './subscription-billing';
+import { calculateBillingTotalMinor, calculateMonthlyTotalMinor, getConfiguredEmployeeLimit, getConfiguredUserLimit, getPerUserMonthlyFeeMinor } from './subscription-billing';
 
 @Injectable()
 export class PlatformService {
@@ -185,16 +185,22 @@ export class PlatformService {
       const data = await Promise.all(organizations.map(async ({ tenantSubscription, ...organization }) => {
         if (!tenantSubscription) return { organization, subscription: null };
         const registeredUsers = await tx.organizationMembership.count({ where: { organizationId: organization.id, user: { deletedAt: null, platformRoleId: null } } });
+        const employeeCount = await tx.organizationMembership.count({ where: { organizationId: organization.id, role: { key: 'employee' }, user: { deletedAt: null, platformRoleId: null, OR: [{ employeeProfiles: { none: { organizationId: organization.id } } }, { employeeProfiles: { some: { organizationId: organization.id, deletedAt: null } } }] } } });
         const entitlements = tenantSubscription.entitlements && typeof tenantSubscription.entitlements === 'object' && !Array.isArray(tenantSubscription.entitlements)
           ? tenantSubscription.entitlements as Record<string, unknown>
           : tenantSubscription.plan.entitlements && typeof tenantSubscription.plan.entitlements === 'object' && !Array.isArray(tenantSubscription.plan.entitlements)
             ? tenantSubscription.plan.entitlements as Record<string, unknown>
             : {};
         const seatLimit = getConfiguredUserLimit(entitlements);
+        const employeeLimit = getConfiguredEmployeeLimit(entitlements);
         const perUserMonthlyFeeMinor = getPerUserMonthlyFeeMinor(entitlements);
-        const flatMonthlyFeeMinor = tenantSubscription.price?.billingInterval === 'MONTHLY' ? tenantSubscription.price.amountMinor : null;
+        const flatMonthlyFeeMinor = tenantSubscription.price?.amountMinor ?? null;
+        const billingInterval = tenantSubscription.price?.billingInterval ?? null;
         const latest = await findLatestPlanChange(tx, organization.id, tenantSubscription.id);
-        return { organization, subscription: { ...tenantSubscription, scheduledChange: parseScheduledDowngrade(latest), usage: { registeredUsers, seatLimit, availableSeats: seatLimit === null ? null : Math.max(0, seatLimit - registeredUsers), flatMonthlyFeeMinor, perUserMonthlyFeeMinor, monthlyTotalMinor: flatMonthlyFeeMinor === null ? null : calculateMonthlyTotalMinor(flatMonthlyFeeMinor, perUserMonthlyFeeMinor, registeredUsers) } } };
+        const billingTotalMinor = flatMonthlyFeeMinor !== null && (billingInterval === 'MONTHLY' || billingInterval === 'YEARLY')
+          ? calculateBillingTotalMinor(flatMonthlyFeeMinor, perUserMonthlyFeeMinor, registeredUsers, billingInterval)
+          : null;
+        return { organization, subscription: { ...tenantSubscription, scheduledChange: parseScheduledDowngrade(latest), usage: { registeredUsers, employeeCount, seatLimit, employeeLimit, availableSeats: seatLimit === null ? null : Math.max(0, seatLimit - registeredUsers), availableEmployees: employeeLimit === null ? null : Math.max(0, employeeLimit - employeeCount), flatMonthlyFeeMinor, perUserMonthlyFeeMinor, billingInterval, billingTotalMinor, monthlyTotalMinor: tenantSubscription.price?.billingInterval === 'MONTHLY' && flatMonthlyFeeMinor !== null ? calculateMonthlyTotalMinor(flatMonthlyFeeMinor, perUserMonthlyFeeMinor, registeredUsers) : null } } };
       }));
       return {
         data,
@@ -585,7 +591,7 @@ export class PlatformService {
     return this.prisma.subscriptionPlan.findMany({
       where: { key: { in: ['professional', 'enterprise'] }, isActive: true, product: { slug: 'hrm', isActive: true } },
       orderBy: [{ tierRank: 'asc' }, { name: 'asc' }],
-      include: { prices: { where: { isActive: true, amountMinor: { gt: 0 }, currency: 'INR', billingInterval: 'MONTHLY' }, orderBy: [{ version: 'desc' }] } },
+      include: { prices: { where: { isActive: true, amountMinor: { gt: 0 }, currency: 'INR', billingInterval: { in: ['MONTHLY', 'YEARLY'] } }, orderBy: [{ billingInterval: 'asc' }, { version: 'desc' }] } },
     });
   }
 
@@ -659,6 +665,9 @@ export class PlatformService {
       const registeredUsers = await this.planEntitlementService.countBillableUsers(this.prisma, organizationId);
       const limit = getConfiguredUserLimit(plan.entitlements);
       if (limit !== null && registeredUsers > limit) throw new BadRequestException(`Cannot activate ${plan.name}: this workspace has ${registeredUsers} registered users and the plan allows ${limit}. Remove memberships or choose a plan with enough seats.`);
+      const employeeCount = await this.planEntitlementService.countBillableEmployees(this.prisma, organizationId);
+      const employeeLimit = getConfiguredEmployeeLimit(plan.entitlements);
+      if (employeeLimit !== null && employeeCount > employeeLimit) throw new BadRequestException(`Cannot activate ${plan.name}: this workspace has ${employeeCount} employees and the plan allows ${employeeLimit}. Remove or deactivate employee records or choose a plan with enough capacity.`);
     }
     const trialEndsAt = dto.trialEndsAt ? new Date(dto.trialEndsAt) : null;
     if (status === 'TRIAL' && trialEndsAt && trialEndsAt <= new Date()) {

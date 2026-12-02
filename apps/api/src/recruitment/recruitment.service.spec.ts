@@ -14,6 +14,38 @@ const user = {
 } satisfies JwtPayload;
 
 describe('RecruitmentService tenant boundaries and transitions', () => {
+  it('returns paginated job openings for only the authenticated organization', async () => {
+    const findMany = jest.fn().mockResolvedValue([{ id: 'job-1', organization: { slug: 'tenant-a' }, publicationStatus: 'DRAFT' }]);
+    const count = jest.fn().mockResolvedValue(1);
+    const prisma = {
+      jobOpening: { findMany, count },
+      $transaction: jest.fn((operations: unknown[]) => Promise.all(operations as Promise<unknown>[])),
+    } as unknown as PrismaService;
+    const service = new RecruitmentService(prisma);
+
+    await expect(service.findJobOpenings(user, { page: 1, pageSize: 20, isArchived: false })).resolves.toEqual({
+      items: [{ id: 'job-1', publicationStatus: 'DRAFT' }], total: 1, page: 1, pageSize: 20,
+    });
+    expect(findMany).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ organizationId: 'org-1', isArchived: false }), skip: 0, take: 20 }));
+    expect(count).toHaveBeenCalledWith({ where: expect.objectContaining({ organizationId: 'org-1', isArchived: false }) });
+  });
+
+  it('creates a draft with the authenticated organization and safe defaults', async () => {
+    const opening = { id: 'job-1', title: 'Engineer', organizationId: 'org-1', status: 'PENDING' };
+    const tx = {
+      department: { findFirst: jest.fn() },
+      designation: { findFirst: jest.fn() },
+      jobOpening: { create: jest.fn().mockResolvedValue(opening) },
+      auditLog: { create: jest.fn().mockResolvedValue(undefined) },
+    };
+    const prisma = { $transaction: jest.fn((callback: (client: typeof tx) => unknown) => callback(tx)) } as unknown as PrismaService;
+    const service = new RecruitmentService(prisma);
+
+    await expect(service.createJobOpening(user, { title: ' Engineer ' })).resolves.toEqual(opening);
+    expect(tx.jobOpening.create).toHaveBeenCalledWith({ data: expect.objectContaining({ organizationId: 'org-1', title: 'Engineer', status: 'PENDING', isPublished: false, publicationStatus: 'DRAFT', vacancyCount: 1 }) });
+    expect(tx.auditLog.create).toHaveBeenCalled();
+  });
+
   it('scopes candidate lookup to the authenticated organization', async () => {
     const prisma = {
       candidate: { findFirst: jest.fn().mockResolvedValue(null) },

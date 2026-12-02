@@ -101,7 +101,7 @@ describe('EmployeesService', () => {
       providers: [
         EmployeesService,
         { provide: PrismaService, useValue: prisma },
-        { provide: PlanEntitlementService, useValue: { countBillableUsers: jest.fn().mockResolvedValue(0), enforceRegisteredUserLimit: jest.fn().mockResolvedValue(undefined), enforceEmployeeLimit: jest.fn().mockResolvedValue(undefined) } },
+        { provide: PlanEntitlementService, useValue: { countBillableUsers: jest.fn().mockResolvedValue(0), enforceRegisteredUserLimit: jest.fn().mockResolvedValue(undefined), countBillableEmployees: jest.fn().mockResolvedValue(0), enforceEmployeeLimit: jest.fn().mockResolvedValue(undefined) } },
       ],
     }).compile();
 

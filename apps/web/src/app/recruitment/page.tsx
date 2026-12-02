@@ -45,7 +45,7 @@ const metrics = [
     label: 'Total Candidates',
     description: 'Active candidate profiles',
     icon: '👥',
-    color: 'bg-violet-50 text-violet-700',
+    color: 'bg-amber-50 text-amber-700',
     getValue: (data: RecruitmentDashboard) => data.candidates.total,
     getDetail: () => 'In your recruitment database',
   },
@@ -235,6 +235,7 @@ export default function RecruitmentPage() {
 
       <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         {[
+          { href: '/recruitment/jobs', label: 'Job postings', detail: 'Create, publish, share, and measure job links' },
           { href: '/recruitment/candidates', label: 'Candidates', detail: 'Manage candidate profiles' },
           { href: '/recruitment/applications', label: 'Applications', detail: 'Review pipeline and stage history' },
           { href: '/recruitment/interviews', label: 'Interviews', detail: 'Schedule interviews and record feedback' },

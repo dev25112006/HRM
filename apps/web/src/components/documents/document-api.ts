@@ -37,8 +37,10 @@ export type Completion = {
 };
 export type DocumentProfile = {
   employee: { id: string; employeeId: string; firstName: string; lastName: string; email: string; department: string | null; designation: string | null };
+  planKey?: string | null;
   completion: Completion;
   uploadMaxFileSizeBytes?: number;
+  usage?: { documentCount: number; employeeStorageBytes: number; organizationStorageBytes: number; maxDocumentsPerEmployee: number | null; maxStorageMb: number | null };
   documents: DocumentItem[];
 };
 

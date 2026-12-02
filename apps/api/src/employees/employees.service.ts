@@ -344,6 +344,8 @@ export class EmployeesService {
       await tx.$queryRaw`SELECT "id" FROM "Organization" WHERE "id" = ${orgId} FOR UPDATE`;
       const currentRegisteredUsers = await this.planEntitlements.countBillableUsers(tx, orgId);
       await this.planEntitlements.enforceRegisteredUserLimit(tx, orgId, currentRegisteredUsers + 1);
+      const currentEmployees = await this.planEntitlements.countBillableEmployees(tx, orgId);
+      await this.planEntitlements.enforceEmployeeLimit(tx, orgId, currentEmployees + 1);
       await this.validateRelations(tx, orgId, {
         branchId: dto.branchId,
         departmentId: dto.departmentId,

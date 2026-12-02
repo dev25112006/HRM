@@ -33,6 +33,12 @@ export class SubscriptionAccessGuard implements CanActivate {
 
     const module = PLAN_MODULES.find(({ routes }) => routes.some((prefix) => path === prefix || path.startsWith(`${prefix}/`)));
     const featureGroups: string[][] = module ? [[module.key, ...module.aliases]] : [];
+    const featureFlagByModule: Record<string, string> = {
+      'ai-reporting': 'aiChatbot',
+      'asset-management': 'assetManagement',
+      'employee-helpdesk': 'employeeHelpdesk',
+      'training-development': 'trainingDevelopment',
+    };
     if (path.startsWith('/reports/')) {
       featureGroups.push(['reports']);
       if (path === '/reports/overview') featureGroups.push(['advanced-analytics']);
@@ -46,12 +52,20 @@ export class SubscriptionAccessGuard implements CanActivate {
       }
     }
     if (featureGroups.length) {
-      const raw = subscription.entitlements ?? subscription.plan.entitlements;
-      const entitlements = raw && typeof raw === 'object' && !Array.isArray(raw)
-        ? raw as Record<string, unknown>
-        : {};
-      const modules = entitlements.modules;
-      if (Array.isArray(modules) && modules.every((value) => typeof value === 'string')) {
+      const catalogValues = subscription.plan.entitlements && typeof subscription.plan.entitlements === 'object' && !Array.isArray(subscription.plan.entitlements)
+        ? subscription.plan.entitlements as Record<string, unknown> : {};
+      const snapshotValues = subscription.entitlements && typeof subscription.entitlements === 'object' && !Array.isArray(subscription.entitlements)
+        ? subscription.entitlements as Record<string, unknown> : {};
+      const entitlements = { ...catalogValues, ...snapshotValues };
+      const modules = Array.isArray(snapshotValues.modules) ? snapshotValues.modules : catalogValues.modules;
+      const featureFlag = module ? featureFlagByModule[module.key] : undefined;
+      if (featureFlag) {
+        const moduleEnabled = Array.isArray(modules) && modules.every((value) => typeof value === 'string')
+          && featureGroups[0]?.some((feature) => modules.includes(feature));
+        if (entitlements[featureFlag] !== true && (!moduleEnabled || entitlements[featureFlag] === false)) {
+          throw new ForbiddenException({ code: 'PLAN_FEATURE_UNAVAILABLE', feature: module?.key, message: `${module?.key} is not included in the organization plan.` });
+        }
+      } else if (Array.isArray(modules) && modules.every((value) => typeof value === 'string')) {
         const unavailable = featureGroups.find((group) => !group.some((feature) => modules.includes(feature)));
         if (unavailable) {
           const feature = unavailable[0]!;

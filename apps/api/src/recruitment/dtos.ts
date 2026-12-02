@@ -72,7 +72,18 @@ export class CreateJobOpeningDto {
   @IsOptional()
   @Transform(({ value }) => value === 'true' ? true : value === 'false' ? false : value)
   @IsBoolean()
-  isPublished?: boolean;
+  publicVisible?: boolean;
+
+  @IsOptional() @IsDateString() expiresAt?: string;
+  @IsOptional() @IsString() @MaxLength(10000) responsibilities?: string;
+  @IsOptional() @IsString() @MaxLength(10000) requirements?: string;
+  @IsOptional() @IsString() @MaxLength(10000) qualifications?: string;
+  @IsOptional() @IsArray() @IsString({ each: true }) skills?: string[];
+  @IsOptional() @IsIn(['FULL_TIME', 'PART_TIME', 'CONTRACT', 'INTERN', 'SEASONAL']) employmentType?: string;
+  @IsOptional() @Transform(({ value }) => value === 'true' ? true : value === 'false' ? false : value) @IsBoolean() salaryVisible?: boolean;
+  @IsOptional() @Type(() => Number) @IsNumber({ maxDecimalPlaces: 2 }) @Min(0) salaryMinimum?: number;
+  @IsOptional() @Type(() => Number) @IsNumber({ maxDecimalPlaces: 2 }) @Min(0) salaryMaximum?: number;
+  @IsOptional() @IsString() @Matches(/^[A-Z]{3}$/) salaryCurrency?: string;
 }
 
 export class UpdateJobOpeningDto {
@@ -118,7 +129,18 @@ export class UpdateJobOpeningDto {
   @IsOptional()
   @Transform(({ value }) => value === 'true' ? true : value === 'false' ? false : value)
   @IsBoolean()
-  isPublished?: boolean;
+  publicVisible?: boolean;
+
+  @IsOptional() @IsDateString() expiresAt?: string;
+  @IsOptional() @IsString() @MaxLength(10000) responsibilities?: string;
+  @IsOptional() @IsString() @MaxLength(10000) requirements?: string;
+  @IsOptional() @IsString() @MaxLength(10000) qualifications?: string;
+  @IsOptional() @IsArray() @IsString({ each: true }) skills?: string[];
+  @IsOptional() @IsIn(['FULL_TIME', 'PART_TIME', 'CONTRACT', 'INTERN', 'SEASONAL']) employmentType?: string;
+  @IsOptional() @Transform(({ value }) => value === 'true' ? true : value === 'false' ? false : value) @IsBoolean() salaryVisible?: boolean;
+  @IsOptional() @Type(() => Number) @IsNumber({ maxDecimalPlaces: 2 }) @Min(0) salaryMinimum?: number;
+  @IsOptional() @Type(() => Number) @IsNumber({ maxDecimalPlaces: 2 }) @Min(0) salaryMaximum?: number;
+  @IsOptional() @IsString() @Matches(/^[A-Z]{3}$/) salaryCurrency?: string;
 }
 
 export class JobQueryDto {

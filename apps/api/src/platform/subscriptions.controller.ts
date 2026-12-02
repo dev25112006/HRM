@@ -11,7 +11,7 @@ import {
   Headers,
   ForbiddenException,
 } from '@nestjs/common';
-import { IsIn, IsString, IsUUID } from 'class-validator';
+import { IsIn, IsString, IsUUID, MinLength } from 'class-validator';
 import { AuthenticatedRequest } from '../auth/auth.types';
 import { Roles } from '../auth/roles.decorator';
 import { Permissions } from '../auth/permissions.decorator';
@@ -22,9 +22,10 @@ import { CommerceService } from '../commerce/commerce.service';
 class SubscriptionCheckoutDto {
   @IsString() planKey!: string;
   @IsUUID() priceId!: string;
-  @IsIn(['SUBSCRIBE', 'RENEW', 'UPGRADE']) action!: 'SUBSCRIBE' | 'RENEW' | 'UPGRADE';
+  @IsIn(['MONTHLY', 'YEARLY']) interval!: 'MONTHLY' | 'YEARLY';
+  @IsIn(['SUBSCRIBE', 'RENEW', 'UPGRADE', 'SWITCH_CYCLE']) action!: 'SUBSCRIBE' | 'RENEW' | 'UPGRADE' | 'SWITCH_CYCLE';
 }
-class ScheduleDowngradeDto { @IsIn(['professional', 'enterprise']) planKey!: string; }
+class ScheduleDowngradeDto { @IsString() @MinLength(2) planKey!: string; }
 
 @Controller('subscriptions')
 @UseGuards(RolesGuard)

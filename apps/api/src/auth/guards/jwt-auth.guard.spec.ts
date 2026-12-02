@@ -55,7 +55,7 @@ describe('JwtAuthGuard', () => {
       user: { findFirst: jest.fn().mockResolvedValue({ id: 'u', platformRole: null }) },
       session: { findFirst: jest.fn().mockResolvedValue({ id: 'session-1' }) },
       organizationMembership: {
-        findFirst: jest.fn().mockResolvedValue({ role: { key: 'org_admin', scope: 'ORGANIZATION', permissions: [{ permission: { key: 'employees.view' } }] } }),
+        findFirst: jest.fn().mockResolvedValue({ role: { key: 'org_admin', scope: 'ORGANIZATION', permissions: [{ permission: { key: 'employees.view' } }, { permission: { key: 'platform.tenants.view' } }] } }),
       },
     };
     const guard = buildGuard(false, prisma);
@@ -69,6 +69,7 @@ describe('JwtAuthGuard', () => {
         userId: 'u',
         organizationId: 'o',
         isActive: true,
+        accountAccessStatus: 'ACTIVE',
         organization: { status: 'ACTIVE' },
       },
       select: {
@@ -96,6 +97,18 @@ describe('JwtAuthGuard', () => {
         },
       },
     });
+  });
+
+  it('rejects protected requests immediately after organization membership blocking', async () => {
+    process.env.JWT_SECRET = JWT_SECRET;
+    const prisma = {
+      user: { findFirst: jest.fn().mockResolvedValue({ id: 'u', platformRole: null }) },
+      session: { findFirst: jest.fn().mockResolvedValue({ id: 'session-1' }) },
+      organizationMembership: { findFirst: jest.fn().mockResolvedValueOnce(null).mockResolvedValueOnce({ id: 'membership-1' }) },
+    };
+    const guard = buildGuard(false, prisma);
+    const ctx = createContext(signJwt({ sub: 'u', email: 'a@b.c', orgId: 'o', role: 'employee', permissions: [], sid: 'session-1' }, JWT_SECRET, 60));
+    await expect(guard.canActivate(ctx)).rejects.toThrow('ACCOUNT_BLOCKED');
   });
 
   it('uses current tenant role grants instead of stale permissions embedded in the access token', async () => {

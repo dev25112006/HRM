@@ -27,7 +27,7 @@ describe('AuthController (e2e)', () => {
     userId: 'user-1',
     organizationId: 'org-1',
     isActive: true,
-    role: { id: 'role-1', key: 'admin', permissions: [{ permission: { key: 'employees.view' } }] },
+    role: { id: 'role-1', key: 'admin', scope: 'ORGANIZATION', permissions: [{ permission: { key: 'employees.view' } }] },
     organization: org,
   };
 
@@ -253,9 +253,9 @@ describe('AuthController (e2e)', () => {
       try {
         const response = await request(app.getHttpServer()).post('/auth/login').send({ email: 'jane@example.com', password: 'test-password' }).expect(201);
         const cookies = (response.headers['set-cookie'] ?? []) as string[];
-        expect(cookies).toHaveLength(3);
         for (const name of ['access_token=', 'refresh_token=', 'remember_me=']) {
-          const cookie = cookies.find((value) => value.startsWith(name));
+          const cookie = cookies.filter((value) => value.startsWith(name)).at(-1);
+          expect(cookie).toBeDefined();
           expect(cookie).toContain('HttpOnly');
           expect(cookie).toContain('Secure');
           expect(cookie).toContain('SameSite=None');
@@ -285,6 +285,44 @@ describe('AuthController (e2e)', () => {
         .post('/auth/login')
         .send({ email: 'jane@example.com', password: 'wrong' })
         .expect(429);
+    });
+
+    it('does not count successful authentication and clears prior failed attempts', async () => {
+      const controller = app.get(AuthController) as unknown as { attempts: Map<string, { count: number; resetAt: number }> };
+      controller.attempts.set('login:127.0.0.1:jane@example.com', { count: 9, resetAt: Date.now() + 60_000 });
+      jest.spyOn(app.get(AuthService), 'login').mockResolvedValue({
+        user: { id: 'user-1', email: 'jane@example.com', firstName: 'Jane', lastName: 'Doe' },
+        organization: org,
+        role: 'admin',
+        permissions: ['employees.view'],
+        mustChangePassword: false,
+        accessToken: 'access-token',
+        refreshToken: 'refresh-token',
+      } as never);
+
+      await request(app.getHttpServer())
+        .post('/auth/login')
+        .send({ email: 'jane@example.com', password: 'correct' })
+        .expect(201);
+      expect(controller.attempts.has('login:127.0.0.1:jane@example.com')).toBe(false);
+    });
+
+    it('clears only the caller loopback IP login bucket for an Enterprise Demo 2 identity in local demo development', async () => {
+      const controller = app.get(AuthController) as unknown as { attempts: Map<string, unknown>; clearLocalDemoLoginLockout: (dto: { email: string }, req: unknown) => { cleared: boolean } };
+      const oldNodeEnv = process.env.NODE_ENV; const oldSeedFlag = process.env.ALLOW_PEOPLE_PILOT_DEMO_SEED; const oldDatabase = process.env.DATABASE_URL;
+      process.env.NODE_ENV = 'development'; process.env.ALLOW_PEOPLE_PILOT_DEMO_SEED = 'YES'; process.env.DATABASE_URL = 'postgresql://localhost:15432/hrm_demo_subscriptions';
+      try {
+        controller.attempts.set('login:127.0.0.1:enterprise2-admin@peoplepilot.local', { count: 10 });
+        controller.attempts.set('login:192.0.2.9:enterprise2-admin@peoplepilot.local', { count: 10 });
+        const result = controller.clearLocalDemoLoginLockout({ email: 'ENTERPRISE2-ADMIN@PEOPLEPILOT.LOCAL' }, { ip: '127.0.0.1', socket: { remoteAddress: '127.0.0.1' } });
+        expect(result.cleared).toBe(true);
+        expect(controller.attempts.has('login:127.0.0.1:enterprise2-admin@peoplepilot.local')).toBe(false);
+        expect(controller.attempts.has('login:192.0.2.9:enterprise2-admin@peoplepilot.local')).toBe(true);
+      } finally {
+        if (oldNodeEnv === undefined) delete process.env.NODE_ENV; else process.env.NODE_ENV = oldNodeEnv;
+        if (oldSeedFlag === undefined) delete process.env.ALLOW_PEOPLE_PILOT_DEMO_SEED; else process.env.ALLOW_PEOPLE_PILOT_DEMO_SEED = oldSeedFlag;
+        if (oldDatabase === undefined) delete process.env.DATABASE_URL; else process.env.DATABASE_URL = oldDatabase;
+      }
     });
   });
 

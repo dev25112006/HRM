@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import { fetchMe, logout as apiLogout } from '@/lib/auth';
 import * as P from '@/lib/platform';
+import { BrandLogo } from '@/components/branding/BrandLogo';
 
 const navItems = [
   { href: '/platform', label: 'Dashboard', Icon: LayoutDashboard },
@@ -53,15 +54,24 @@ export default function PlatformLayout({ children }: { children: React.ReactNode
     let cancelled = false;
     (async () => {
       try {
-        await fetchMe();
+        const session = await fetchMe();
+        if (session.role !== 'platform_admin' || session.organization !== null) {
+          const destination: Record<string, string> = { org_admin: '/dashboard', hr_manager: '/hr/dashboard', employee: '/employee/dashboard' };
+          const tenantRoute = destination[session.role ?? ''];
+          if (tenantRoute) router.replace(tenantRoute);
+          else setAllowed(false);
+          return;
+        }
         const me = await P.fetchPlatformMe();
+        if (me.id !== session.id) throw new Error('Platform profile does not match the authenticated session.');
         if (cancelled) return;
         setUser(me);
         setAllowed(true);
       } catch (err) {
         if (cancelled) return;
         const msg = err instanceof Error ? err.message : '';
-        if (msg.toLowerCase().includes('unauth') || msg.toLowerCase().includes('invalid token')) {
+        const status = err && typeof err === 'object' && 'status' in err ? Number((err as { status?: unknown }).status) : undefined;
+        if (status === 401 || msg.toLowerCase().includes('unauth') || msg.toLowerCase().includes('invalid token')) {
           router.replace(`/login?redirect=${encodeURIComponent(pathname ?? '')}`);
         } else {
           setAllowed(false);
@@ -77,10 +87,10 @@ export default function PlatformLayout({ children }: { children: React.ReactNode
   };
 
   if (allowed === null) {
-    return <div className="flex min-h-screen items-center justify-center bg-slate-100 text-sm text-muted-foreground">Checking platform access...</div>;
+    return <div className="flex min-h-screen flex-col items-center justify-center gap-4 bg-background text-sm text-muted-foreground"><BrandLogo className="h-14 w-56 rounded-md" priority /><span>Checking platform access...</span></div>;
   }
   if (!allowed) {
-    return <div className="flex min-h-screen items-center justify-center bg-slate-100 text-sm text-red-700">You do not have access to the platform administration area.</div>;
+    return <div className="flex min-h-screen flex-col items-center justify-center gap-4 bg-background text-sm text-red-700"><BrandLogo className="h-14 w-56 rounded-md" /><span>You do not have access to the platform administration area.</span></div>;
   }
 
   const activeLabel = navItems.find((item) => item.href === pathname || (item.href !== '/platform' && pathname?.startsWith(`${item.href}/`)))?.label ?? 'Platform';
@@ -88,11 +98,11 @@ export default function PlatformLayout({ children }: { children: React.ReactNode
   const sidebar = (
       <div className="flex h-full flex-col bg-navy-900 text-slate-200">
       <div className={`flex h-16 items-center ${collapsed ? 'justify-center px-2 lg:px-0' : 'justify-between px-5'}`}>
-        <div className={collapsed ? 'lg:hidden' : ''}>
-          <p className="text-sm font-semibold text-white">People Pilot</p>
+        <div className={`flex min-w-0 flex-col gap-1 ${collapsed ? 'lg:hidden' : ''}`}>
+          <BrandLogo className="h-9 w-36 rounded-md" priority />
           <p className="text-xs text-slate-400">Platform Administration</p>
         </div>
-        <span className={`hidden h-9 w-9 items-center justify-center rounded-lg bg-blue-600 font-bold text-white ${collapsed ? 'lg:flex' : ''}`} aria-hidden="true">M</span>
+        <BrandLogo className={`hidden h-4 w-14 rounded-md ${collapsed ? 'lg:inline-flex' : ''}`} />
         <button type="button" onClick={() => setCollapsed((value) => !value)} className="hidden rounded-lg p-2 text-slate-300 hover:bg-white/10 hover:text-white lg:block" aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'} title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}>
           {collapsed ? <ChevronRight className="h-4 w-4" /> : <ChevronLeft className="h-4 w-4" />}
         </button>

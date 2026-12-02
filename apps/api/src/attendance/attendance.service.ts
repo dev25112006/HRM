@@ -11,10 +11,11 @@ import { AssignShiftDto } from './dto/assign-shift.dto';
 import { AttendanceStatus, AttendanceSource, Prisma } from '@prisma/client';
 import { AttendanceEvidenceStorage } from './attendance-evidence.storage';
 import { UploadedFile } from '../common/uploaded-file';
+import { NotificationsService } from '../notifications/notifications.service';
 
 @Injectable()
 export class AttendanceService {
-  constructor(private readonly prisma: PrismaService, private readonly evidence: AttendanceEvidenceStorage) {}
+  constructor(private readonly prisma: PrismaService, private readonly evidence: AttendanceEvidenceStorage, private readonly notifications: NotificationsService) {}
 
   private getOrgId(user: JwtPayload): string {
     if (!user.orgId) throw new ForbiddenException('No organization context');
@@ -38,6 +39,7 @@ export class AttendanceService {
     if (!image) throw new BadRequestException('Attendance photo is required. Allow camera access and capture a photo before submitting.');
     const values = [dto.latitude, dto.longitude, dto.accuracy];
     const provided = values.some((value) => value !== undefined) || dto.locationCapturedAt !== undefined;
+    if (!requireLocation && provided) throw new ForbiddenException('GPS attendance is available with Enterprise. Location evidence is not accepted on this plan.');
     if (requireLocation && (dto.latitude === undefined || dto.longitude === undefined || dto.accuracy === undefined || !dto.locationCapturedAt))
       throw new BadRequestException('This plan requires a current location. Enable location access and capture your location before submitting.');
     if (provided && (dto.latitude === undefined || dto.longitude === undefined || dto.accuracy === undefined || !dto.locationCapturedAt))
@@ -141,9 +143,9 @@ export class AttendanceService {
         date: new Date(`${date}T00:00:00Z`),
         checkInAt,
         checkInImageRef: imageRef,
-        checkInLatitude: dto.latitude,
-        checkInLongitude: dto.longitude,
-        checkInAccuracy: dto.accuracy,
+        checkInLatitude: policy.requireLocation ? dto.latitude : undefined,
+        checkInLongitude: policy.requireLocation ? dto.longitude : undefined,
+        checkInAccuracy: policy.requireLocation ? dto.accuracy : undefined,
         checkInDevice: device?.slice(0, 500),
         status,
         lateMinutes,
@@ -158,6 +160,10 @@ export class AttendanceService {
     await tx.auditLog.create({ data: { userId: user.sub, organizationId: orgId, action: 'attendance.check_in', entityType: 'AttendanceRecord', entityId: createdRecord.id, newValues: { employeeProfileId: employee.id, hasImage: !!imageRef, hasLocation: dto.latitude !== undefined && dto.longitude !== undefined } } });
     return createdRecord;
     });
+    if (status === AttendanceStatus.LATE) {
+      const recipients = await this.prisma.organizationMembership.findMany({ where: { organizationId: orgId, userId: { not: employee.userId }, isActive: true, accountAccessStatus: 'ACTIVE', role: { OR: [{ key: 'org_admin' }, { key: 'hr_manager', permissions: { some: { permission: { key: 'attendance.view' } } } }] } }, select: { userId: true } });
+      await this.notifications.createForRecipients(recipients.map(({ userId }) => ({ organizationId: orgId, recipientUserId: userId, eventKey: `attendance:${created.id}:late`, eventType: 'ATTENDANCE_LATE', title: 'Late attendance alert', message: 'An employee checked in after their scheduled grace period.', relatedEntityType: 'AttendanceRecord', relatedEntityId: created.id })));
+    }
     return created;
     } catch (error) { if (imageRef) await this.evidence.remove(imageRef); throw error; }
   }
@@ -194,7 +200,7 @@ export class AttendanceService {
     const updatedRecord = await tx.attendanceRecord.update({
       // Optimistic state guard prevents two simultaneous requests from closing the same punch.
       where: { id: openRecord.id, checkOutAt: null },
-      data: { checkOutAt, status, notes: dto.notes ?? openRecord.notes, checkOutImageRef: imageRef, checkOutLatitude: dto.latitude, checkOutLongitude: dto.longitude, checkOutAccuracy: dto.accuracy, checkOutDevice: device?.slice(0, 500) },
+      data: { checkOutAt, status, notes: dto.notes ?? openRecord.notes, checkOutImageRef: imageRef, checkOutLatitude: policy.requireLocation ? dto.latitude : undefined, checkOutLongitude: policy.requireLocation ? dto.longitude : undefined, checkOutAccuracy: policy.requireLocation ? dto.accuracy : undefined, checkOutDevice: device?.slice(0, 500) },
       include: {
         employeeProfile: { include: { user: { select: { firstName: true, lastName: true, email: true } } } },
         shift: { select: { id: true, name: true, startTime: true, endTime: true } },

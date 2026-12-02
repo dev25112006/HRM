@@ -20,6 +20,12 @@
     "prisma:studio": "node scripts/prisma.cjs studio",
     "demo:seed": "ts-node src/dev/seed-demo-accounts.ts",
     "demo:seed:subscriptions": "ts-node src/dev/seed-subscription-demos.ts",
+    "demo:seed:enterprise-2": "ts-node src/dev/seed-subscription-demos.ts --enterprise-demo-2",
+    "demo:bootstrap:enterprise-2-admin": "ts-node src/dev/bootstrap-enterprise-demo-super-admin.ts",
+    "demo:verify:enterprise-2": "ts-node src/dev/verify-enterprise-demo-2.ts",
+    "demo:start:enterprise-2-api": "ts-node src/dev/start-enterprise-demo-2-api.ts",
+    "demo:verify:enterprise-2-http-login": "ts-node src/dev/verify-enterprise-demo-2-http-login.ts",
+    "demo:verify:all-http-login": "ts-node src/dev/verify-all-demo-http-login.ts",
     "demo:seed:super-admin": "ts-node src/dev/seed-super-admin-data.ts",
     "staging:bootstrap-admin": "ts-node src/staging/bootstrap-platform-admin.ts",
     "staging:provision-demos": "ts-node src/staging/provision-demo-organizations.ts"
@@ -29,13 +35,16 @@
     "@nestjs/config": "^4.0.0",
     "@nestjs/core": "^11.0.0",
     "@nestjs/platform-express": "^11.0.0",
+    "@nestjs/platform-socket.io": "^11",
+    "@nestjs/websockets": "^11",
     "@prisma/client": "6.19.3",
-    "reflect-metadata": "^0.2.2",
-    "rxjs": "^7.8.1",
     "class-transformer": "^0.5.1",
     "class-validator": "^0.14.1",
-    "zod": "^4.6.6",
-    "dotenv": "^16.4.5"
+    "dotenv": "^16.4.5",
+    "reflect-metadata": "^0.2.2",
+    "rxjs": "^7.8.1",
+    "socket.io": "^4",
+    "zod": "^4.6.6"
   },
   "devDependencies": {
     "@hrm/shared": "workspace:*",

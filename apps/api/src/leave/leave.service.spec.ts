@@ -1,6 +1,7 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { LeaveService } from './leave.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { NotificationsService } from '../notifications/notifications.service';
 import { ForbiddenException, NotFoundException } from '@nestjs/common';
 import { LeaveHalfDayPeriod, LeaveTransactionType, LeaveStatus, LeaveApprovalStatus } from '@prisma/client';
 
@@ -25,6 +26,7 @@ describe('LeaveService', () => {
         }),
         findUnique: jest.fn().mockResolvedValue({ manager: { userId: 'mgr-1' } }),
       },
+      organizationMembership: { findMany: jest.fn().mockResolvedValue([]) },
       leaveType: { findFirst: jest.fn().mockResolvedValue(null), findMany: jest.fn().mockResolvedValue([]), create: jest.fn(), update: jest.fn(), count: jest.fn().mockResolvedValue(0) },
       leaveBalance: { findFirst: jest.fn(), findMany: jest.fn(), count: jest.fn().mockResolvedValue(0), updateMany: jest.fn().mockResolvedValue({ count: 1 }), update: jest.fn().mockResolvedValue({}) },
       leaveBalanceLedger: { create: jest.fn().mockResolvedValue({}) },
@@ -34,7 +36,7 @@ describe('LeaveService', () => {
     };
 
     const module: TestingModule = await Test.createTestingModule({
-      providers: [LeaveService, { provide: PrismaService, useValue: prisma }],
+      providers: [LeaveService, { provide: PrismaService, useValue: prisma }, { provide: NotificationsService, useValue: { createForRecipients: jest.fn().mockResolvedValue(undefined) } }],
     }).compile();
     service = module.get<LeaveService>(LeaveService);
   });

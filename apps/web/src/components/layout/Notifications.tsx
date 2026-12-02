@@ -2,28 +2,36 @@
 
 import { useState } from 'react';
 import { IconBell, IconBellOff, IconCheck } from '@/components/ui/icons';
+import Link from 'next/link';
 
 export interface Notification {
   id: string;
   title: string;
-  time: string;
-  unread: boolean;
-  category?: string;
+  message: string;
+  eventType: string;
+  createdAt: string;
+  readAt: string | null;
+  relatedEntityType?: string | null;
+  relatedEntityId?: string | null;
 }
 
 export function Notifications({
   notifications,
   onMarkAllRead,
   onMarkRead,
+  error,
+  loading,
 }: {
   notifications: Notification[];
   onMarkAllRead?: () => void;
   onMarkRead?: (id: string) => void;
+  error?: string;
+  loading?: boolean;
 }) {
   const [open, setOpen] = useState(false);
-  const unreadCount = notifications.filter((n) => n.unread).length;
+  const unreadCount = notifications.filter((n) => !n.readAt).length;
 
-  const categories = Array.from(new Set(notifications.map((n) => n.category || 'General')));
+  const eventHref = (n: Notification) => n.relatedEntityType === 'LeaveApplication' ? `/leave?application=${encodeURIComponent(n.relatedEntityId ?? '')}` : n.relatedEntityType === 'AttendanceRecord' ? '/attendance' : n.relatedEntityType === 'OrganizationMembership' ? '/settings/account-access' : null;
 
   return (
     <div className="relative" aria-label="Notifications">
@@ -46,7 +54,7 @@ export function Notifications({
       {open && (
         <>
           <button type="button" className="fixed inset-0 z-30 cursor-default" aria-label="Close" onClick={() => setOpen(false)} />
-          <div className="absolute right-0 z-40 mt-2 w-80 animate-scale-in overflow-hidden rounded-xl border border-border bg-card shadow-dropdown">
+          <div className="absolute right-0 z-40 mt-2 w-[min(22rem,calc(100vw-2rem))] animate-scale-in overflow-hidden rounded-xl border border-border bg-card shadow-dropdown">
             <div className="flex items-center justify-between border-b border-border px-4 py-3">
               <div>
                 <h3 className="text-sm font-semibold text-foreground">Notifications</h3>
@@ -65,47 +73,28 @@ export function Notifications({
               )}
             </div>
             <div className="max-h-96 overflow-y-auto">
-              {notifications.length === 0 ? (
+              {error && <p role="alert" className="px-4 py-3 text-sm text-danger">{error}</p>}
+              {loading ? (
+                <div aria-busy="true" className="px-4 py-8 text-center text-sm text-muted-foreground">Loading notifications…</div>
+              ) : notifications.length === 0 ? (
                 <div className="px-4 py-8 text-center text-sm text-muted-foreground">No notifications.</div>
               ) : (
-                categories.map((cat) => (
-                  <div key={cat}>
-                    <p className="sticky top-0 bg-card px-4 py-1.5 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-                      {cat}
-                    </p>
-                    <ul>
-                      {notifications
-                        .filter((n) => (n.category || 'General') === cat)
-                        .map((n) => (
-                          <li key={n.id}>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                onMarkRead?.(n.id);
-                                setOpen(false);
-                              }}
-                              className={`flex w-full items-start gap-3 px-4 py-3 text-left transition-colors ${
-                                n.unread ? 'bg-primary/5' : 'hover:bg-muted'
-                              }`}
-                            >
-                              <span
-                                className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${
-                                  n.unread ? 'bg-primary' : 'bg-transparent'
-                                }`}
-                              />
-                              <div className="min-w-0 flex-1">
-                                <p className="truncate text-sm font-medium text-foreground">{n.title}</p>
-                                <p className="text-xs text-muted-foreground">{n.time}</p>
-                              </div>
-                              {!n.unread && <IconCheck className="mt-1 h-3.5 w-3.5 text-muted-foreground" />}
-                            </button>
-                          </li>
-                        ))}
-                    </ul>
-                  </div>
-                ))
+                <ul>{notifications.map((n) => {
+                  const href = eventHref(n);
+                  return <li key={n.id}><div className={`flex items-start gap-3 px-4 py-3 ${!n.readAt ? 'bg-primary/5' : 'hover:bg-muted'}`}>
+                    <span className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${!n.readAt ? 'bg-primary' : 'bg-transparent'}`} />
+                    <div className="min-w-0 flex-1">
+                      {href ? <Link href={href} onClick={() => { onMarkRead?.(n.id); setOpen(false); }} className="text-sm font-medium text-foreground hover:underline">{n.title}</Link> : <p className="text-sm font-medium text-foreground">{n.title}</p>}
+                      <p className="text-xs text-muted-foreground">{n.message}</p>
+                      <p className="mt-1 text-[11px] text-muted-foreground">{new Date(n.createdAt).toLocaleString()}</p>
+                    </div>
+                    {!n.readAt && <button type="button" onClick={() => onMarkRead?.(n.id)} className="text-xs text-primary hover:underline">Read</button>}
+                    {n.readAt && <IconCheck className="mt-1 h-3.5 w-3.5 text-muted-foreground" />}
+                  </div></li>;
+                })}</ul>
               )}
             </div>
+            <div className="border-t border-border px-4 py-2 text-right"><Link href="/notifications" onClick={() => setOpen(false)} className="text-xs font-medium text-primary hover:underline">View notification history</Link></div>
           </div>
         </>
       )}

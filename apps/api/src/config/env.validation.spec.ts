@@ -46,6 +46,27 @@ describe('production environment security configuration', () => {
     })).toThrow('production PayU endpoints can only be used when NODE_ENV=production');
   });
 
+  it('requires complete server-side PayU credentials and callback configuration when PayU mode is enabled', () => {
+    const validPayuTest = {
+      NODE_ENV: 'development',
+      DATABASE_URL: productionEnv.DATABASE_URL,
+      JWT_SECRET: productionEnv.JWT_SECRET,
+      PAYMENT_PROVIDER_MODE: 'payu',
+      PAYU_ENV: 'test',
+      PAYU_MERCHANT_KEY: 'test-merchant-key',
+      PAYU_MERCHANT_SALT: 'test-only-merchant-salt',
+      PAYU_SUCCESS_URL: 'https://api.example.invalid/api/v1/payments/payu/return',
+      PAYU_FAILURE_URL: 'https://api.example.invalid/api/v1/payments/payu/return',
+      PUBLIC_APP_URL: 'https://app.example.invalid',
+    };
+    expect(() => validateEnv(validPayuTest)).not.toThrow();
+    expect(() => validateEnv({ ...validPayuTest, PAYU_MERCHANT_KEY: undefined })).toThrow('PAYU_MERCHANT_KEY: is required when PAYMENT_PROVIDER_MODE=payu');
+    expect(() => validateEnv({ ...validPayuTest, PAYU_MERCHANT_SALT: undefined })).toThrow('PAYU_MERCHANT_SALT: is required when PAYMENT_PROVIDER_MODE=payu');
+    expect(() => validateEnv({ ...validPayuTest, PAYU_SUCCESS_URL: undefined })).toThrow('PAYU_SUCCESS_URL: is required when PAYMENT_PROVIDER_MODE=payu');
+    expect(() => validateEnv({ ...validPayuTest, PAYU_FAILURE_URL: undefined })).toThrow('PAYU_FAILURE_URL: is required when PAYMENT_PROVIDER_MODE=payu');
+    expect(() => validateEnv({ ...validPayuTest, PUBLIC_APP_URL: undefined })).toThrow('PUBLIC_APP_URL: is required when PAYMENT_PROVIDER_MODE=payu');
+  });
+
   it('rejects partial email provider configuration', () => {
     expect(() => validateEnv({
       NODE_ENV: 'development',

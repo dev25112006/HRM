@@ -26,7 +26,7 @@ export function EmployeeNav() {
   ];
 
   return (
-    <nav className="rounded-xl bg-indigo-600 p-4 text-white">
+    <nav className="rounded-xl bg-amber-600 p-4 text-white">
       <h2 className="mb-3 text-lg font-bold">Employee</h2>
 
       <ul className="space-y-2">
@@ -34,7 +34,7 @@ export function EmployeeNav() {
           <li key={link.href}>
             <Link
               href={link.href}
-              className="block rounded px-4 py-2 transition-colors hover:bg-white hover:text-indigo-800"
+              className="block rounded px-4 py-2 transition-colors hover:bg-white hover:text-amber-800"
             >
               {link.label}
             </Link>

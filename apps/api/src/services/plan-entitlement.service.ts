@@ -5,7 +5,7 @@ import {
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { Prisma } from '@prisma/client';
-import { getConfiguredUserLimit } from '../platform/subscription-billing';
+import { getConfiguredEmployeeLimit, getConfiguredUserLimit } from '../platform/subscription-billing';
 
 export type PlanEntitlement = {
   key: string;
@@ -26,6 +26,26 @@ export class PlanEntitlementService {
     // non-deleted tenant account once and exclude platform Super Admin users.
     return client.organizationMembership.count({
       where: { organizationId, user: { deletedAt: null, platformRoleId: null } },
+    });
+  }
+
+  async countBillableEmployees(client: PrismaService | Prisma.TransactionClient, organizationId: string): Promise<number> {
+    // Employee seats follow the employee organization role, not every account
+    // with tenant access. A soft-deleted EmployeeProfile releases the employee
+    // seat; inactive/deactivated memberships retain the existing seat behavior.
+    return client.organizationMembership.count({
+      where: {
+        organizationId,
+        role: { key: 'employee' },
+        user: {
+          deletedAt: null,
+          platformRoleId: null,
+          OR: [
+            { employeeProfiles: { none: { organizationId } } },
+            { employeeProfiles: { some: { organizationId, deletedAt: null } } },
+          ],
+        },
+      },
     });
   }
 
@@ -56,14 +76,14 @@ export class PlanEntitlementService {
     const stored = plan.entitlements && typeof plan.entitlements === 'object' && !Array.isArray(plan.entitlements)
       ? plan.entitlements as Record<string, unknown>
       : {};
-    const configuredLimit = stored.maxUsers ?? stored.maxEmployees ?? stored.employeeLimit;
+    const configuredLimit = getConfiguredEmployeeLimit(stored);
     const configuredModules = stored.modules;
     const entitlement: PlanEntitlement = {
       key: plan.key,
       name: plan.name,
       description: plan.description ?? undefined,
       isActive: plan.isActive,
-      employeeLimit: typeof configuredLimit === 'number' && Number.isSafeInteger(configuredLimit) && configuredLimit >= 0 ? configuredLimit : null,
+      employeeLimit: configuredLimit,
       storageLimit: typeof stored.maxStorageMb === 'number' ? stored.maxStorageMb : undefined,
       modules: Array.isArray(configuredModules) && configuredModules.every((value) => typeof value === 'string') ? configuredModules : [],
     };
@@ -86,7 +106,7 @@ export class PlanEntitlementService {
 
     const entitlement = await this.getPlanEntitlement(planKey);
 
-    const currentCount = await this.countBillableUsers(this.prisma, organizationId);
+    const currentCount = await this.countBillableEmployees(this.prisma, organizationId);
 
     if (!entitlement || !entitlement.isActive) {
       return {
@@ -127,8 +147,7 @@ export class PlanEntitlementService {
       ? snapshot as Record<string, unknown>
       : {};
     if (!subscription.plan.isActive) throw new BadRequestException('The assigned subscription plan is unavailable');
-    const limit = values.maxUsers ?? values.maxEmployees ?? values.employeeLimit;
-    const employeeLimit = typeof limit === 'number' && Number.isSafeInteger(limit) && limit >= 0 ? limit : null;
+    const employeeLimit = getConfiguredEmployeeLimit(values);
     if (employeeLimit !== null && projectedTotal > employeeLimit) {
       throw new BadRequestException('Employee limit exceeded for the assigned plan');
     }
@@ -158,8 +177,8 @@ export class PlanEntitlementService {
     const entitlement = await this.getPlanEntitlement(subscription.plan.key);
     if (entitlement && configured && typeof configured === 'object' && !Array.isArray(configured)) {
       const values = configured as Record<string, unknown>;
-      const employeeLimit = values.maxUsers ?? values.maxEmployees ?? values.employeeLimit;
-      if (typeof employeeLimit === 'number' && Number.isSafeInteger(employeeLimit) && employeeLimit >= 0) entitlement.employeeLimit = employeeLimit;
+      const employeeLimit = getConfiguredEmployeeLimit(values);
+      if (employeeLimit !== null) entitlement.employeeLimit = employeeLimit;
       if (typeof values.maxStorageMb === 'number') entitlement.storageLimit = values.maxStorageMb;
       if (Array.isArray(values.modules) && values.modules.every((value) => typeof value === 'string')) entitlement.modules = values.modules;
     }

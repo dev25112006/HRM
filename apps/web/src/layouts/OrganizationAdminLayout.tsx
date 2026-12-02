@@ -1,6 +1,7 @@
 import React from 'react';
 import Link from 'next/link';
 import { useAuth } from '@/lib/use-auth';
+import { BrandLogo } from '@/components/branding/BrandLogo';
 
 interface OrganizationAdminLayoutProps {
   children: React.ReactNode;
@@ -12,15 +13,15 @@ export const OrganizationAdminLayout: React.FC<OrganizationAdminLayoutProps> = (
   const { user, loading } = useAuth();
 
   if (loading) {
-    return <div>Loading...</div>;
+    return <div className="flex min-h-48 items-center justify-center bg-sidebar"><BrandLogo className="h-12 w-48 rounded-md" /></div>;
   }
 
   return (
-    <div className="min-h-screen bg-gray-50">
+    <div className="min-h-screen bg-background">
       <nav className="bg-green-600 text-white p-4">
         <div className="w-full">
           <div className="flex items-center justify-between">
-            <h1 className="text-xl font-bold">HRM Organization Admin</h1>
+            <div className="flex items-center gap-4"><BrandLogo className="h-10 w-40 rounded-md" /><h1 className="text-xl font-bold">Organization Admin</h1></div>
             <span className="text-sm">Welcome, {user?.firstName}</span>
           </div>
           <div className="mt-2">

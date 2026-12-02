@@ -19,6 +19,11 @@ export const metadata: Metadata = {
   ],
   authors: [{ name: "People Pilot" }],
   creator: "People Pilot",
+  manifest: "/manifest.webmanifest",
+  icons: {
+    icon: [{ url: "/brand/people-pilot-logo.png", type: "image/png" }],
+    apple: [{ url: "/brand/people-pilot-logo.png", type: "image/png" }],
+  },
   robots: {
     index: true,
     follow: true,
@@ -28,6 +33,7 @@ export const metadata: Metadata = {
 export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
+  themeColor: "#061D3B",
 };
 
 export default function RootLayout({
@@ -36,7 +42,7 @@ export default function RootLayout({
   children: ReactNode;
 }>) {
   return (
-    <html lang="en" suppressHydrationWarning>
+    <html lang="en" data-scroll-behavior="smooth" suppressHydrationWarning>
       <body className="bg-background text-foreground">
         <ThemeProvider><AppShell>{children}</AppShell></ThemeProvider>
       </body>

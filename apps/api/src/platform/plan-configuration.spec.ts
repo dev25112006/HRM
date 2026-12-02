@@ -28,6 +28,12 @@ describe('plan entitlement configuration', () => {
     }
   });
 
+  it('validates document caps, capability switches, and newly supported Enterprise modules', () => {
+    expect(validatePlanEntitlements({ maxDocumentsPerEmployee: 2, attendanceImageCapture: true, advancedDocuments: true, modules: ['asset-management', 'employee-helpdesk', 'training-development'] })).toEqual({ maxDocumentsPerEmployee: 2, attendanceImageCapture: true, advancedDocuments: true, modules: ['asset-management', 'employee-helpdesk', 'training-development'] });
+    expect(() => validatePlanEntitlements({ maxDocumentsPerEmployee: 2.5 })).toThrow(BadRequestException);
+    expect(() => validatePlanEntitlements({ detailedPayslips: 'yes' })).toThrow('INVALID_PLAN_ENTITLEMENT:detailedPayslips:expected_boolean');
+  });
+
   it('requires a monthly price, user cap, per-user fee, and module before plan activation', () => {
     const valid = { maxUsers: 10, perUserMonthlyFeeMinor: 4500, modules: ['employees'] };
     expect(() => assertSellablePlan({ ...valid, modules: [] }, 1)).toThrow('CONFIGURE_SUPPORTED_MODULE_ENTITLEMENTS_BEFORE_ACTIVATING_A_PLAN');

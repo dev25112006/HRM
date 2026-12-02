@@ -4,6 +4,7 @@ import { AttendanceService } from './attendance.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { AttendanceSource } from '@prisma/client';
 import { AttendanceEvidenceStorage } from './attendance-evidence.storage';
+import { NotificationsService } from '../notifications/notifications.service';
 
 describe('AttendanceService', () => {
   afterEach(() => {
@@ -26,6 +27,7 @@ describe('AttendanceService', () => {
       $transaction: jest.fn(async (arg: any) => (Array.isArray(arg) ? Promise.all(arg) : arg(prisma))),
       attendanceRecord: { findUnique: jest.fn(), findFirst: jest.fn(), findMany: jest.fn(), groupBy: jest.fn(), count: jest.fn(), create: jest.fn(), update: jest.fn() },
       employeeProfile: { findFirst: jest.fn(), count: jest.fn().mockResolvedValue(2) },
+      organizationMembership: { findMany: jest.fn().mockResolvedValue([]) },
       employeeShiftAssignment: { findFirst: jest.fn() },
       shift: { findFirst: jest.fn() },
       auditLog: { create: jest.fn() },
@@ -47,7 +49,7 @@ describe('AttendanceService', () => {
     prisma.shift.findFirst.mockResolvedValue(shift);
     prisma.auditLog.create.mockResolvedValue({});
     evidence = { save: jest.fn().mockResolvedValue('proof.jpg'), read: jest.fn(), remove: jest.fn() };
-    const module: TestingModule = await Test.createTestingModule({ providers: [AttendanceService, { provide: PrismaService, useValue: prisma }, { provide: AttendanceEvidenceStorage, useValue: evidence }] }).compile();
+    const module: TestingModule = await Test.createTestingModule({ providers: [AttendanceService, { provide: PrismaService, useValue: prisma }, { provide: AttendanceEvidenceStorage, useValue: evidence }, { provide: NotificationsService, useValue: { createForRecipients: jest.fn().mockResolvedValue(undefined) } }] }).compile();
     service = module.get<AttendanceService>(AttendanceService);
     rawCheckIn = service.checkIn.bind(service);
     service.checkIn = ((...args: Parameters<AttendanceService['checkIn']>) => rawCheckIn(args[0], args[1], args[2] ?? testImage, args[3])) as AttendanceService['checkIn'];
@@ -71,6 +73,13 @@ describe('AttendanceService', () => {
     expect(prisma.attendanceRecord.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ checkInImageRef: 'proof.jpg', checkInLatitude: undefined }) }));
   });
 
+  it('does not accept or persist GPS evidence on Professional', async () => {
+    const dto = { latitude: 12.3, longitude: 77.5, accuracy: 9, locationCapturedAt: new Date().toISOString() } as any;
+    await expect(rawCheckIn(user, dto, testImage)).rejects.toThrow('GPS attendance is available with Enterprise');
+    expect(evidence.save).not.toHaveBeenCalled();
+    expect(prisma.attendanceRecord.create).not.toHaveBeenCalled();
+  });
+
   it('requires Enterprise location and validates the authenticated tenant subscription', async () => {
     prisma.tenantSubscription.findUnique.mockResolvedValue({ plan: { key: 'enterprise', entitlements: {} }, entitlements: { attendanceLocationRequired: true } });
     await expect(rawCheckIn(user, {} as any, testImage)).rejects.toThrow('This plan requires a current location');
@@ -87,6 +96,7 @@ describe('AttendanceService', () => {
   });
 
   it('persists employee check-in image and location proof', async () => {
+    prisma.tenantSubscription.findUnique.mockResolvedValue({ plan: { key: 'enterprise', entitlements: {} }, entitlements: { attendanceLocationRequired: true } });
     const employeeUser = { ...user, role: 'employee' };
     const image = { buffer: Buffer.from('image'), size: 5, mimetype: 'image/jpeg', originalname: 'camera.jpg' };
     await service.checkIn(employeeUser, { latitude: 12.3, longitude: 77.5, accuracy: 9, locationCapturedAt: new Date().toISOString() } as any, image);
@@ -95,6 +105,7 @@ describe('AttendanceService', () => {
   });
 
   it('persists employee check-out image and location proof', async () => {
+    prisma.tenantSubscription.findUnique.mockResolvedValue({ plan: { key: 'enterprise', entitlements: {} }, entitlements: { attendanceLocationRequired: true } });
     const employeeUser = { ...user, role: 'employee' };
     const image = { buffer: Buffer.from('image'), size: 5, mimetype: 'image/jpeg', originalname: 'camera.jpg' };
     prisma.attendanceRecord.findFirst.mockResolvedValue({ id: 'att-1', checkInAt: new Date(Date.now() - 60_000), shiftId: 'shift-1', date: new Date(), status: 'PRESENT', notes: null });

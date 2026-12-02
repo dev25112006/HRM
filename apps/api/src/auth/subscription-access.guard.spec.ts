@@ -33,6 +33,28 @@ describe('SubscriptionAccessGuard', () => {
     await expect(guard.canActivate(context('/payroll/periods', 'org-1'))).rejects.toThrow(ForbiddenException);
   });
 
+  it.each([
+    ['/training/me', 'training-development', 'trainingDevelopment'],
+    ['/helpdesk/me', 'employee-helpdesk', 'employeeHelpdesk'],
+    ['/assets/me', 'asset-management', 'assetManagement'],
+    ['/ai/chat', 'ai-reporting', 'aiChatbot'],
+  ])('blocks Professional access to %s when its feature flag is disabled', async (path, module, flag) => {
+    const prisma = { tenantSubscription: { findUnique: jest.fn().mockResolvedValue({ status: 'ACTIVE', endsAt: null, trialEndsAt: null, entitlements: { modules: ['all'] }, plan: { entitlements: { [flag]: false } } }) } };
+    const guard = new SubscriptionAccessGuard(prisma as never);
+    await expect(guard.canActivate(context(path, 'org-professional'))).rejects.toMatchObject({ response: expect.objectContaining({ feature: module }) });
+  });
+
+  it.each([
+    ['/training/me', 'training-development', 'trainingDevelopment'],
+    ['/helpdesk/me', 'employee-helpdesk', 'employeeHelpdesk'],
+    ['/assets/me', 'asset-management', 'assetManagement'],
+    ['/ai/chat', 'ai-reporting', 'aiChatbot'],
+  ])('allows Enterprise access to %s from its feature flag', async (path, _module, flag) => {
+    const prisma = { tenantSubscription: { findUnique: jest.fn().mockResolvedValue({ status: 'ACTIVE', endsAt: null, trialEndsAt: null, entitlements: { modules: [] }, plan: { entitlements: { [flag]: true } } }) } };
+    const guard = new SubscriptionAccessGuard(prisma as never);
+    await expect(guard.canActivate(context(path, 'org-enterprise'))).resolves.toBe(true);
+  });
+
   it.each(['/reports/overview'])('blocks advanced reports for a Professional plan on %s', async (path) => {
     const prisma = { tenantSubscription: { findUnique: jest.fn().mockResolvedValue({ status: 'ACTIVE', endsAt: null, trialEndsAt: null, entitlements: { modules: ['reports'] }, plan: { entitlements: null } }) } };
     const guard = new SubscriptionAccessGuard(prisma as never);

@@ -21,6 +21,10 @@ interface PayrollRecord {
   grossEarnings: string;
   totalDeductions: string;
   netPay: string;
+  basePay?: string;
+  monthlyBaseSalary?: string;
+  payslipDetailLevel?: 'STANDARD' | 'DETAILED';
+  calculationDetails?: { components?: Array<{ code: string; type: string; amount: string }> };
   unpaidDays: string;
   employeeProfile?: { employeeId: string; user: { firstName: string; lastName: string; email?: string } };
   payrollPeriod: { startDate: string; endDate: string; status: string };
@@ -250,7 +254,9 @@ export default function PayrollPage() {
                     <p className="text-sm text-slate-500">{record.payrollPeriod.status} · {record.unpaidDays} unpaid days</p>
                   </div>
                   <div className="text-right">
+                    <p className="text-xs text-slate-500">Basic pay {record.currency} {record.basePay ?? record.monthlyBaseSalary ?? '—'}</p>
                     <p className="font-semibold">{record.currency} {record.netPay}</p>
+                    {record.payslipDetailLevel === 'DETAILED' && !!record.calculationDetails?.components?.length && <ul className="mt-2 space-y-1 border-t pt-2 text-left text-xs text-slate-600">{record.calculationDetails.components.map((component, index) => <li key={`${component.code}-${index}`} className="flex justify-between gap-3"><span>{component.code} ({component.type.toLowerCase()})</span><span>{record.currency} {component.amount}</span></li>)}</ul>}
                     <p className="text-xs text-slate-500">Gross {record.grossEarnings} · Deductions {record.totalDeductions}</p>
                   </div>
                 </li>

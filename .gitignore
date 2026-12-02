@@ -98,6 +98,8 @@ test-results/
 /apps/web/src/app/onboarding/wizard.page.txt
 
 # Protected local-only staging demo login credentials
+/apps/api/ENTERPRISE_DEMO_2_LOCAL_CREDENTIALS.md
+/apps/api/ALL_DEMO_LOGIN_CREDENTIALS.md
 /.staging-demo-credentials.json
 
 # Local development credentials

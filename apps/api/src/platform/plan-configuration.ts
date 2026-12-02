@@ -1,8 +1,13 @@
 import { BadRequestException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
-import { getConfiguredUserLimit, getPerUserMonthlyFeeMinor } from './subscription-billing';
+import { getConfiguredEmployeeLimit, getConfiguredUserLimit, getPerUserMonthlyFeeMinor } from './subscription-billing';
 
-const SUPPORTED_ENTITLEMENT_KEYS = new Set(['maxUsers', 'maxEmployees', 'employeeLimit', 'maxStorageMb', 'perUserMonthlyFeeMinor', 'modules', 'attendanceLocationRequired']);
+const SUPPORTED_ENTITLEMENT_KEYS = new Set([
+  'maxUsers', 'maxEmployees', 'employeeLimit', 'maxStorageMb', 'maxDocumentsPerEmployee',
+  'perUserMonthlyFeeMinor', 'modules', 'attendanceLocationRequired', 'attendanceImageCapture',
+  'advancedLeaveManagement', 'advancedDocuments', 'detailedPayslips', 'aiChatbot',
+  'assetManagement', 'employeeHelpdesk', 'trainingDevelopment', 'advancedAnalytics',
+]);
 
 export const PLAN_MODULES = [
   { key: 'dashboard', label: 'Dashboard', aliases: [], routes: ['/dashboard'] },
@@ -14,7 +19,10 @@ export const PLAN_MODULES = [
   { key: 'vendors', label: 'Vendor management', aliases: [], routes: ['/vendors'] },
   { key: 'reports', label: 'Reports', aliases: [], routes: ['/reports'] },
   { key: 'advanced-analytics', label: 'Advanced reports & analytics', aliases: [], routes: [] },
-  { key: 'ai-reporting', label: 'AI reporting chatbot', aliases: [], routes: ['/ai-assistant'] },
+  { key: 'ai-reporting', label: 'AI employee chatbot', aliases: [], routes: ['/ai/chat'] },
+  { key: 'asset-management', label: 'Asset management', aliases: [], routes: ['/assets'] },
+  { key: 'employee-helpdesk', label: 'Employee helpdesk', aliases: [], routes: ['/helpdesk'] },
+  { key: 'training-development', label: 'Training and development', aliases: [], routes: ['/training'] },
   { key: 'documents', label: 'Documents management', aliases: [], routes: ['/documents'] },
   { key: 'settings', label: 'Settings', aliases: [], routes: ['/settings'] },
 ] as const;
@@ -32,10 +40,13 @@ export function validatePlanEntitlements(value: unknown): Prisma.InputJsonValue 
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new BadRequestException('PLAN_ENTITLEMENTS_MUST_BE_AN_OBJECT');
   const entitlements = value as Record<string, unknown>;
   if (entitlements.attendanceLocationRequired !== undefined && typeof entitlements.attendanceLocationRequired !== 'boolean') throw new BadRequestException('INVALID_PLAN_ENTITLEMENT:attendanceLocationRequired:expected_boolean');
+  for (const key of ['attendanceImageCapture', 'advancedLeaveManagement', 'advancedDocuments', 'detailedPayslips', 'aiChatbot', 'assetManagement', 'employeeHelpdesk', 'trainingDevelopment', 'advancedAnalytics']) {
+    if (entitlements[key] !== undefined && typeof entitlements[key] !== 'boolean') throw new BadRequestException(`INVALID_PLAN_ENTITLEMENT:${key}:expected_boolean`);
+  }
   for (const key of Object.keys(entitlements)) {
     if (!SUPPORTED_ENTITLEMENT_KEYS.has(key)) throw new BadRequestException(`UNSUPPORTED_PLAN_ENTITLEMENT:${key}`);
   }
-  for (const key of ['maxUsers', 'maxEmployees', 'employeeLimit', 'maxStorageMb', 'perUserMonthlyFeeMinor']) {
+  for (const key of ['maxUsers', 'maxEmployees', 'employeeLimit', 'maxStorageMb', 'maxDocumentsPerEmployee', 'perUserMonthlyFeeMinor']) {
     const limit = entitlements[key];
     if (limit !== undefined && limit !== null && (typeof limit !== 'number' || !Number.isSafeInteger(limit) || limit < 0)) {
       throw new BadRequestException(`INVALID_PLAN_ENTITLEMENT:${key}:expected_non_negative_safe_integer`);
@@ -61,6 +72,8 @@ export function assertSellablePlan(entitlements: unknown, activePriceCount: numb
   const configured = normalized as Record<string, unknown>;
   const userLimit = getConfiguredUserLimit(configured);
   if (userLimit === null || userLimit < 1) throw new BadRequestException('A_POSITIVE_MAXIMUM_REGISTERED_USER_LIMIT_IS_REQUIRED_BEFORE_ACTIVATING_A_PLAN');
+  const employeeLimit = getConfiguredEmployeeLimit(configured);
+  if (employeeLimit === null || employeeLimit < 1) throw new BadRequestException('A_POSITIVE_MAXIMUM_EMPLOYEE_LIMIT_IS_REQUIRED_BEFORE_ACTIVATING_A_PLAN');
   if (getPerUserMonthlyFeeMinor(configured) < 0 || !Number.isSafeInteger(configured.perUserMonthlyFeeMinor)) throw new BadRequestException('A_PER_USER_MONTHLY_FEE_IS_REQUIRED_BEFORE_ACTIVATING_A_PLAN');
   const modules = configured.modules;
   if (!Array.isArray(modules) || modules.length === 0) throw new BadRequestException('CONFIGURE_SUPPORTED_MODULE_ENTITLEMENTS_BEFORE_ACTIVATING_A_PLAN');

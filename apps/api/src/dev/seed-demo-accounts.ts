@@ -19,6 +19,7 @@ const DEMO_ORGANIZATION = {
 
 const TENANT_ROLE_PERMISSIONS = {
   hr_manager: [
+    'reports.view',
     'employees.view',
     'employees.create',
     'employees.update',
@@ -54,6 +55,14 @@ const TENANT_ROLE_PERMISSIONS = {
     'documents.review',
     'documents.requirements.manage',
     'documents.sensitive.view',
+    'training.self',
+    'training.manage',
+    'helpdesk.self',
+    'helpdesk.manage',
+    'helpdesk.internal',
+    'assets.self',
+    'assets.manage',
+    'ai.chat',
   ],
   employee: [
     'employees.view',
@@ -63,6 +72,10 @@ const TENANT_ROLE_PERMISSIONS = {
     'leave.view',
     'leave.request',
     'documents.self',
+    'training.self',
+    'helpdesk.self',
+    'assets.self',
+    'ai.chat',
   ],
 } as const;
 

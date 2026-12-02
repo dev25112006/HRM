@@ -24,6 +24,7 @@ describe('AuthService', () => {
   const role = {
     id: 'role-1',
     key: 'admin',
+    scope: 'ORGANIZATION',
     permissions: [{ permission: { key: 'employees.view' } }],
   };
   const membership = {
@@ -134,6 +135,20 @@ describe('AuthService', () => {
       }
     });
 
+    it('strips platform permissions from a tenant role and revokes previous browser sessions', async () => {
+      jest.spyOn(crypto, 'verifyPassword').mockReturnValue(true);
+      const previousAccess = signJwt({ sub: 'old-platform-user', email: 'platform@example.com', orgId: null, role: 'platform_admin', permissions: ['platform.tenants.view'], sid: 'old-platform-session' }, JWT_SECRET, 60);
+      prisma.organizationMembership.findFirst.mockResolvedValueOnce({ ...membership, role: { ...role, permissions: [{ permission: { key: 'employees.view' } }, { permission: { key: 'platform.tenants.view' } }] } });
+      try {
+        const result = await service.login(baseUser.email, 'pw', { previousAccessTokens: [previousAccess], previousRefreshTokens: ['old-refresh'] });
+        expect(result.role).toBe('admin');
+        expect(result.permissions).toEqual(['employees.view']);
+        expect(service.verifyAccessToken(result.accessToken)?.permissions).toEqual(['employees.view']);
+        expect(prisma.session.updateMany).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 'old-platform-session', userId: 'old-platform-user', revokedAt: null } }));
+        expect(prisma.session.updateMany).toHaveBeenCalledWith(expect.objectContaining({ where: { refreshTokenHash: sha256('old-refresh'), revokedAt: null } }));
+      } finally { jest.restoreAllMocks(); }
+    });
+
     it('throws when the user has no active membership', async () => {
       jest.spyOn(crypto, 'verifyPassword').mockReturnValue(true);
       prisma.organizationMembership.findFirst.mockResolvedValueOnce(null);
@@ -142,6 +157,13 @@ describe('AuthService', () => {
       } finally {
         jest.restoreAllMocks();
       }
+    });
+
+    it('rejects a correct password when the organization membership is blocked', async () => {
+      jest.spyOn(crypto, 'verifyPassword').mockReturnValue(true);
+      prisma.organizationMembership.findFirst.mockImplementation(async ({ where }: any) => where.accountAccessStatus === 'BLOCKED' ? { id: 'mem-1' } : null);
+      try { await expect(service.login(baseUser.email, 'pw', {})).rejects.toThrow('ACCOUNT_BLOCKED'); }
+      finally { jest.restoreAllMocks(); }
     });
 
     it('marks a temporary-password session for first-login change', async () => {
@@ -157,7 +179,7 @@ describe('AuthService', () => {
       jest.spyOn(crypto, 'verifyPassword').mockReturnValue(true);
       prisma.user.findUnique.mockResolvedValueOnce({
         ...baseUser,
-        platformRole: { key: 'platform_admin', scope: 'PLATFORM' },
+        platformRole: { key: 'platform_admin', scope: 'PLATFORM', permissions: [] },
         memberships: [membership],
       });
       try {
@@ -165,6 +187,33 @@ describe('AuthService', () => {
         expect(result.organization).toBeNull();
         expect(result.role).toBe('platform_admin');
         expect(prisma.session.create.mock.calls.at(-1)?.[0].data.organizationId).toBeNull();
+      } finally {
+        jest.restoreAllMocks();
+      }
+    });
+
+    it('issues platform permissions from the platform role without copying tenant membership permissions', async () => {
+      jest.spyOn(crypto, 'verifyPassword').mockReturnValue(true);
+      const platformPermissions = ['platform.plans.manage', 'platform.tenants.view'];
+      prisma.user.findUnique.mockResolvedValueOnce({
+        ...baseUser,
+        platformRoleId: 'platform-role-1',
+        platformRole: {
+          key: 'platform_admin',
+          scope: 'PLATFORM',
+          permissions: platformPermissions.map((key) => ({ permission: { key } })),
+        },
+        memberships: [membership],
+      });
+      try {
+        const result = await service.login(baseUser.email, 'pw', {});
+        const payload = service.verifyAccessToken(result.accessToken);
+        expect(result.role).toBe('platform_admin');
+        expect(result.organization).toBeNull();
+        expect(result.permissions).toEqual(platformPermissions);
+        expect(payload?.orgId).toBeNull();
+        expect(payload?.permissions).toEqual(platformPermissions);
+        expect(prisma.organizationMembership.findFirst).not.toHaveBeenCalled();
       } finally {
         jest.restoreAllMocks();
       }
@@ -203,6 +252,43 @@ describe('AuthService', () => {
         data: expect.objectContaining({ refreshTokenHash: expect.any(String) }),
       });
       jest.restoreAllMocks();
+    });
+
+    it('rejects refresh for a blocked organization membership', async () => {
+      const { token, hash } = issued();
+      prisma.session.findFirst.mockResolvedValueOnce({ id: 'sess-1', userId: 'user-1', organizationId: 'org-1', refreshTokenHash: hash, expiresAt: new Date(Date.now() + 60_000), revokedAt: null, user: { isActive: true } });
+      prisma.organizationMembership.findFirst.mockImplementation(async ({ where }: any) => where.accountAccessStatus === 'BLOCKED' ? { id: 'mem-1' } : null);
+      await expect(service.refresh(token)).rejects.toThrow('ACCOUNT_BLOCKED');
+      expect(prisma.session.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('reissues persisted platform permissions during refresh without changing the null organization scope', async () => {
+      const token = signJwt({ sub: 'platform-user', email: 'platform@example.test', orgId: null, role: 'platform_admin', permissions: [], sid: 'platform-session' }, JWT_SECRET, 60);
+      const hash = sha256(token);
+      const platformPermissions = ['platform.plans.manage', 'platform.tenants.view'];
+      prisma.session.findFirst.mockResolvedValueOnce({
+        id: 'platform-session',
+        userId: 'platform-user',
+        organizationId: null,
+        refreshTokenHash: hash,
+        expiresAt: new Date(Date.now() + 60_000),
+        revokedAt: null,
+        user: {
+          email: 'platform@example.test',
+          isActive: true,
+          platformRole: {
+            key: 'platform_admin',
+            scope: 'PLATFORM',
+            permissions: platformPermissions.map((key) => ({ permission: { key } })),
+          },
+        },
+      });
+      const result = await service.refresh(token);
+      const payload = service.verifyAccessToken(result.accessToken);
+      expect(payload?.role).toBe('platform_admin');
+      expect(payload?.orgId).toBeNull();
+      expect(payload?.permissions).toEqual(platformPermissions);
+      expect(prisma.organizationMembership.findFirst).not.toHaveBeenCalled();
     });
 
     it('rejects concurrent reuse after another request already rotated the refresh token', async () => {
@@ -418,6 +504,24 @@ describe('Auth Service - Registration', () => {
       expect(result.role).toBe('admin');
       expect(result.permissions).toEqual(['employees.view']);
       expect(result.planModules).toBeNull();
+    });
+
+    it('returns platform role permissions and no organization membership grants for platform sessions', async () => {
+      const platformPermissions = ['platform.plans.manage', 'platform.tenants.view'];
+      prisma.user.findUnique.mockResolvedValueOnce({
+        ...baseUser,
+        platformRole: {
+          key: 'platform_admin',
+          scope: 'PLATFORM',
+          permissions: platformPermissions.map((key) => ({ permission: { key } })),
+        },
+      });
+      const platformPayload: JwtPayload = { ...payload, orgId: null, role: 'platform_admin' };
+      const result = await service.me(platformPayload);
+      expect(result.organization).toBeNull();
+      expect(result.role).toBe('platform_admin');
+      expect(result.permissions).toEqual(platformPermissions);
+      expect(prisma.organizationMembership.findFirst).not.toHaveBeenCalled();
     });
 
     it('throws when the user is inactive', async () => {

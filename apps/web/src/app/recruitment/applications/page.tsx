@@ -3,11 +3,15 @@
 import { FormEvent, useCallback, useEffect, useState } from 'react';
 import { apiFetch } from '@/lib/http';
 
-interface Candidate { id: string; firstName: string; lastName: string; }
+interface Candidate { id: string; firstName: string; lastName: string; email?: string; phone?: string; currentLocation?: string; currentEmploymentStatus?: string; portfolioUrl?: string; linkedInUrl?: string; currentTitle?: string; currentCompany?: string; experienceYears?: number; noticePeriod?: string; skills?: string[]; }
 interface Job { id: string; title: string; }
 interface Application {
   id: string;
   stage: string;
+  referenceNumber?: string | null;
+  source?: string | null;
+  coverLetter?: string | null;
+  hasResume?: boolean;
   candidate: Candidate;
   jobOpening: Job;
   stageHistory: Array<{ id: string; fromStage: string | null; toStage: string; createdAt: string }>;
@@ -109,6 +113,12 @@ export default function RecruitmentApplicationsPage() {
     }
   }
 
+  async function downloadResume(applicationId: string) {
+    const response = await apiFetch(`/recruitment/applications/${applicationId}/resume`);
+    if (!response.ok) { setError('Unable to download this resume.'); return; }
+    const blob = await response.blob(); const url = URL.createObjectURL(blob); const anchor = document.createElement('a'); anchor.href = url; anchor.download = `application-${applicationId}-resume`; anchor.click(); URL.revokeObjectURL(url);
+  }
+
   return (
     <main className="space-y-6">
       <header>
@@ -146,6 +156,7 @@ export default function RecruitmentApplicationsPage() {
                   <div>
                     <p className="font-medium text-slate-900">{application.candidate.firstName} {application.candidate.lastName}</p>
                     <p className="text-sm text-slate-500">{application.jobOpening.title} · {application.stage.replaceAll('_', ' ')}</p>
+                    {application.referenceNumber && <p className="mt-1 text-xs text-slate-500">Reference {application.referenceNumber} · {application.source ?? 'Internal'}</p>}
                   </div>
                   {(nextStages[application.stage]?.length ?? 0) > 0 && (
                     <div className="flex gap-2">
@@ -164,6 +175,10 @@ export default function RecruitmentApplicationsPage() {
                     </div>
                   )}
                 </div>
+                <p className="text-sm text-slate-600">{[application.candidate.email, application.candidate.phone, application.candidate.currentLocation, application.candidate.currentTitle, application.candidate.currentCompany, application.candidate.experienceYears != null ? `${application.candidate.experienceYears} years experience` : undefined, application.candidate.currentEmploymentStatus, application.candidate.noticePeriod ? `Notice: ${application.candidate.noticePeriod}` : undefined].filter(Boolean).join(' · ')}</p>
+                {(application.candidate.portfolioUrl || application.candidate.linkedInUrl || application.candidate.skills?.length) && <div className="flex flex-wrap items-center gap-3 text-sm">{application.candidate.portfolioUrl && <a className="text-blue-700" href={application.candidate.portfolioUrl} target="_blank" rel="noreferrer">Portfolio</a>}{application.candidate.linkedInUrl && <a className="text-blue-700" href={application.candidate.linkedInUrl} target="_blank" rel="noreferrer">LinkedIn</a>}{application.candidate.skills?.map(skill => <span key={skill} className="rounded-full bg-slate-100 px-2 py-1 text-xs">{skill}</span>)}</div>}
+                {application.coverLetter && <p className="whitespace-pre-wrap rounded-md bg-slate-50 p-3 text-sm text-slate-700">{application.coverLetter}</p>}
+                {application.hasResume && <button type="button" onClick={() => void downloadResume(application.id)} className="text-sm font-medium text-blue-700">Download resume</button>}
                 <ol className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-500">
                   {application.stageHistory.map((entry) => (
                     <li key={entry.id}>{entry.toStage.replaceAll('_', ' ')} · {new Date(entry.createdAt).toLocaleDateString()}</li>

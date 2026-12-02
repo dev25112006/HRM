@@ -71,6 +71,7 @@ export class JwtAuthGuard implements CanActivate {
           userId: payload.sub,
           organizationId: payload.orgId,
           isActive: true,
+          accountAccessStatus: 'ACTIVE',
           organization: { status: 'ACTIVE' },
         },
         select: {
@@ -83,7 +84,11 @@ export class JwtAuthGuard implements CanActivate {
           },
         },
       });
-      if (!membership) throw new UnauthorizedException('Inactive organization membership');
+      if (!membership) {
+        const blocked = await this.prisma.organizationMembership.findFirst({ where: { userId: payload.sub, organizationId: payload.orgId, accountAccessStatus: 'BLOCKED' }, select: { id: true } });
+        if (blocked) throw new UnauthorizedException('ACCOUNT_BLOCKED');
+        throw new UnauthorizedException('Inactive organization membership');
+      }
       if (membership.role && membership.role.scope !== 'ORGANIZATION') {
         throw new UnauthorizedException('Invalid organization role');
       }
@@ -92,7 +97,7 @@ export class JwtAuthGuard implements CanActivate {
       // current grants from the active membership on every request so revoked
       // permissions do not remain effective for the rest of the token TTL.
       payload.role = membership.role?.key ?? null;
-      payload.permissions = membership.role?.permissions.map(({ permission }) => permission.key) ?? [];
+      payload.permissions = membership.role?.permissions.map(({ permission }) => permission.key).filter((key) => !key.startsWith('platform.')) ?? [];
     }
 
     request.user = payload;

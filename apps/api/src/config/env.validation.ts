@@ -33,6 +33,9 @@ const envSchema = z.object({
   ATTENDANCE_STORAGE_DIR: z.string().min(1).optional(),
   ATTENDANCE_STORAGE_ENCRYPTION_KEY: z.string().regex(/^[a-fA-F0-9]{64}$/, 'must be 64 hex characters').optional(),
   DOCUMENT_MAX_FILE_SIZE_MB: z.coerce.number().int().min(1).max(50).default(5),
+  AI_PROVIDER_URL: z.string().url().optional(),
+  AI_PROVIDER_API_KEY: z.string().min(1).optional(),
+  AI_PROVIDER_MODEL: z.string().min(1).optional(),
 }).superRefine((env, context) => {
   const hasEmailProviderUrl = Boolean(env.EMAIL_PROVIDER_URL);
   const hasEmailProviderKey = Boolean(env.EMAIL_PROVIDER_API_KEY);
@@ -83,6 +86,8 @@ const envSchema = z.object({
       if (!env[field]) context.addIssue({ code: z.ZodIssueCode.custom, path: [field], message: 'is required when PAYMENT_PROVIDER_MODE=payu' });
     }
   }
+  const aiFields = [env.AI_PROVIDER_URL, env.AI_PROVIDER_API_KEY, env.AI_PROVIDER_MODEL].filter(Boolean).length;
+  if (aiFields !== 0 && aiFields !== 3) context.addIssue({ code: z.ZodIssueCode.custom, path: ['AI_PROVIDER_URL'], message: 'AI_PROVIDER_URL, AI_PROVIDER_API_KEY, and AI_PROVIDER_MODEL must be configured together' });
 });
 
 export type Env = z.infer<typeof envSchema>;

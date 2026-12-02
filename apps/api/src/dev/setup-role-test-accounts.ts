@@ -45,6 +45,13 @@ const ROLE_PERMISSIONS = {
     'documents.requirements.manage',
     'documents.requirements.manage',
     'documents.sensitive.view',
+    'training.self',
+    'training.manage',
+    'helpdesk.self',
+    'helpdesk.manage',
+    'helpdesk.internal',
+    'assets.self',
+    'assets.manage',
   ],
   employee: [
     'attendance.view',
@@ -53,6 +60,10 @@ const ROLE_PERMISSIONS = {
     'leave.view',
     'leave.request',
     'documents.self',
+    'training.self',
+    'helpdesk.self',
+    'assets.self',
+    'ai.chat',
   ],
 } as const;
 

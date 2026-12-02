@@ -75,7 +75,10 @@ describe('AuthService demo login', () => {
         platformRole: {
           key: 'platform_admin',
           scope: 'PLATFORM',
-          permissions: [{ permission: { key: 'platform.tenants.view' } }],
+          permissions: [
+            { permission: { key: 'platform.tenants.view' } },
+            { permission: { key: 'platform.plans.manage' } },
+          ],
         },
       };
     }
@@ -140,6 +143,8 @@ describe('AuthService demo login', () => {
       if (role === 'platform_admin') {
         expect(payload.orgId).toBeNull();
         expect(result.organization).toBeNull();
+        expect(result.permissions).toEqual(['platform.tenants.view', 'platform.plans.manage']);
+        expect(payload.permissions).toEqual(['platform.tenants.view', 'platform.plans.manage']);
       } else {
         expect(payload.orgId).toBe('demo-org-id');
         expect(result.organization?.slug).toBe('hrm-demo');

@@ -9,10 +9,10 @@ describe('staging demo trial provisioning', () => {
     else process.env.DEPLOYMENT_ENV = originalDeploymentEnv;
   });
 
-  function makeTx(planLimit = 10) {
+  function makeTx(planLimit = 15) {
     return {
       subscriptionPlan: { findFirst: jest.fn().mockResolvedValue({
-        id: 'plan-id', key: 'professional', entitlements: { maxUsers: planLimit, modules: ['employees'] },
+        id: 'plan-id', key: 'professional', entitlements: { maxUsers: planLimit, maxEmployees: 15, modules: ['employees'] },
         prices: [{ id: 'price-id', billingInterval: 'MONTHLY', amountMinor: 10000, currency: 'INR' }],
       }) },
       tenantSubscription: { findUnique: jest.fn().mockResolvedValue(null), create: jest.fn().mockImplementation(({ data }) => Promise.resolve(data)) },
@@ -24,9 +24,9 @@ describe('staging demo trial provisioning', () => {
     process.env.DEPLOYMENT_ENV = 'staging';
     const tx = makeTx();
     const service = new ProvisioningService({} as never);
-    const result = await service.createStagingDemoTrial(tx as never, 'org-id', 'professional', 10);
+    const result = await service.createStagingDemoTrial(tx as never, 'org-id', 'professional', 15);
     expect(tx.subscriptionPlan.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { key: 'professional', isActive: true, product: { slug: 'hrm', isActive: true } } }));
-    expect(result).toMatchObject({ organizationId: 'org-id', planId: 'plan-id', priceId: 'price-id', status: 'TRIAL', entitlements: { maxUsers: 10, modules: ['employees'] } });
+    expect(result).toMatchObject({ organizationId: 'org-id', planId: 'plan-id', priceId: 'price-id', status: 'TRIAL', entitlements: { maxUsers: 15, maxEmployees: 15, modules: ['employees'] } });
     expect(result.trialEndsAt.getTime()).toBeGreaterThan(result.startsAt.getTime());
   });
 
@@ -35,9 +35,9 @@ describe('staging demo trial provisioning', () => {
     const tx = makeTx();
     process.env.NODE_ENV = 'production';
     process.env.DEPLOYMENT_ENV = 'production';
-    await expect(service.createStagingDemoTrial(tx as never, 'org-id', 'professional', 10)).rejects.toThrow('STAGING_DEMO_TRIALS_REQUIRE_STAGING');
+    await expect(service.createStagingDemoTrial(tx as never, 'org-id', 'professional', 15)).rejects.toThrow('STAGING_DEMO_TRIALS_REQUIRE_STAGING');
     process.env.DEPLOYMENT_ENV = 'staging';
     const mismatchTx = makeTx(50);
-    await expect(service.createStagingDemoTrial(mismatchTx as never, 'org-id', 'professional', 10)).rejects.toThrow('STAGING_DEMO_PLAN_ENTITLEMENT_MISMATCH');
+    await expect(service.createStagingDemoTrial(mismatchTx as never, 'org-id', 'professional', 15)).rejects.toThrow('STAGING_DEMO_PLAN_ENTITLEMENT_MISMATCH');
   });
 });

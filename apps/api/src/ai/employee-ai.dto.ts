@@ -1,0 +1,17 @@
+import { IsBoolean, IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
+
+export class EmployeeAiChatDto {
+  @IsString()
+  @MinLength(1)
+  @MaxLength(1200)
+  question!: string;
+
+  @IsOptional()
+  @IsBoolean()
+  confirmed?: boolean;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(2000)
+  confirmationToken?: string;
+}

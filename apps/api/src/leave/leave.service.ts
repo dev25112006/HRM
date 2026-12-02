@@ -16,6 +16,7 @@ import { QueryLeaveBalancesDto } from './dto/query-leave-balances.dto';
 import { AdjustBalanceDto } from './dto/adjust-balance.dto';
 import { CreateLeaveApplicationDto } from './dto/create-leave-application.dto';
 import { QueryLeaveApplicationsDto } from './dto/query-leave-applications.dto';
+import { NotificationsService } from '../notifications/notifications.service';
 
 export interface LeavePaginatedResult<T> {
   data: T[];
@@ -26,7 +27,12 @@ export interface LeavePaginatedResult<T> {
 export class LeaveService {
   private readonly logger = new Logger(LeaveService.name);
 
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(private readonly prisma: PrismaService, private readonly notifications: NotificationsService) {}
+
+  private async notifyHr(orgId: string, actorId: string, eventKey: string, eventType: string, title: string, message: string, applicationId: string) {
+    const recipients = await this.prisma.organizationMembership.findMany({ where: { organizationId: orgId, userId: { not: actorId }, isActive: true, accountAccessStatus: 'ACTIVE', role: { OR: [{ key: 'org_admin' }, { key: 'hr_manager', permissions: { some: { permission: { key: 'leave.approve' } } } }] } }, select: { userId: true } });
+    await this.notifications.createForRecipients(recipients.map(({ userId }) => ({ organizationId: orgId, recipientUserId: userId, eventKey, eventType, title, message, relatedEntityType: 'LeaveApplication', relatedEntityId: applicationId })));
+  }
 
   private async withDevelopmentDiagnostics<T>(operation: string, action: () => Promise<T>): Promise<T> {
     try {
@@ -622,6 +628,7 @@ export class LeaveService {
       daysRequested,
       halfDayPeriod,
     });
+    await this.notifyHr(orgId, user.sub, `leave:${application.id}:submitted`, 'LEAVE_SUBMITTED', 'New leave request', 'An employee submitted a leave request for review.', application.id);
 
     return application;
   }
@@ -724,6 +731,11 @@ export class LeaveService {
     }
 
     await this.audit(user, 'leave.application.approve', 'LeaveApplication', id, { comment: comment ?? null, finalized: result.finalized });
+    if (result.finalized) {
+      await this.notifyHr(orgId, user.sub, `leave:${id}:approved`, 'LEAVE_APPROVED', 'Leave request approved', 'A leave request was approved.', id);
+      const applicant = await this.prisma.employeeProfile.findFirst({ where: { id: result.application.employeeProfileId, organizationId: orgId }, select: { userId: true } });
+      if (applicant?.userId) await this.notifications.createForRecipients([{ organizationId: orgId, recipientUserId: applicant.userId, eventKey: `leave:${id}:approved`, eventType: 'LEAVE_APPROVED', title: 'Leave request approved', message: 'Your leave request was approved.', relatedEntityType: 'LeaveApplication', relatedEntityId: id }]);
+    }
     return result.application;
   }
 
@@ -796,6 +808,9 @@ export class LeaveService {
     }
 
     await this.audit(user, 'leave.application.reject', 'LeaveApplication', id, { reason });
+    await this.notifyHr(orgId, user.sub, `leave:${id}:rejected`, 'LEAVE_REJECTED', 'Leave request rejected', 'A leave request was rejected.', id);
+    const applicant = await this.prisma.employeeProfile.findFirst({ where: { id: result.employeeProfileId, organizationId: orgId }, select: { userId: true } });
+    if (applicant?.userId) await this.notifications.createForRecipients([{ organizationId: orgId, recipientUserId: applicant.userId, eventKey: `leave:${id}:rejected`, eventType: 'LEAVE_REJECTED', title: 'Leave request rejected', message: 'Your leave request was not approved.', relatedEntityType: 'LeaveApplication', relatedEntityId: id }]);
     return result;
   }
 

@@ -184,14 +184,18 @@ and other email-dependent workflows are not production-ready.
 ### 8. Payment Gateway
 
 The application includes a PayU hosted checkout adapter, callback hash
-validation, server-side payment verification, webhook handling, and
-reconciliation logic. Unit tests cover these paths, but merchant sandbox
-credentials and a complete external callback transaction have not been
-verified as part of this audit. Keep `PAYMENT_PROVIDER_MODE=sandbox` until the
-merchant's test environment has passed an end-to-end checkout and callback
-verification. Configure PayU credentials, callback URLs, the public app URL,
-and webhook secret in the API environment. Automatic recurring renewals and
-refund processing are not implemented.
+validation, server-side `verify_payment` reconciliation, event deduplication,
+and subscription activation after verified payment. Unit tests cover these
+paths, but merchant sandbox credentials and an external callback transaction
+have not been verified. `PAYMENT_PROVIDER_MODE` must explicitly be `payu` for
+subscription checkout; `sandbox` is a signed local demo and `disabled` turns
+payments off. Keep payments disabled until the merchant's test environment
+passes end-to-end checkout and callback verification. Configure the PayU test
+key/salt, API success/failure callback URLs, public app URL, and—if enabled for
+the merchant—PayU webhook URL in the API secret store. Never expose the salt
+through frontend settings. Recurring mandates, automatic renewal debits,
+provider invoices, and refunds are not implemented. PayU SI/Zion recurring
+products require account activation; see `PAYU_INTEGRATION_AUDIT.md`.
 
 ### 9. Database Backups
 

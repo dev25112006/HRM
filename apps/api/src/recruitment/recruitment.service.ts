@@ -4,11 +4,13 @@ import {
   ForbiddenException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import { JwtPayload } from '../auth/crypto';
 import { PrismaService } from '../prisma/prisma.service';
+import { DocumentStorage } from '../documents/document-storage';
 import {
   CandidateQueryDto,
   CreateApplicationDto,
@@ -43,7 +45,18 @@ type Tx = Prisma.TransactionClient;
 
 @Injectable()
 export class RecruitmentService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(private readonly prisma: PrismaService, @Optional() private readonly documentStorage?: DocumentStorage) {}
+
+  private requirePublicationManager(user: JwtPayload) {
+    if (!['org_admin', 'hr_manager'].includes(user.role ?? '') || !user.permissions?.includes('recruitment.manage.job-openings')) throw new ForbiddenException('Only authorized organization administrators and HR managers can manage job publication');
+  }
+
+  private publicJobUrl(organizationSlug: string, jobSlug: string) {
+    let baseUrl = process.env.PUBLIC_APP_URL?.trim();
+    if (!baseUrl && process.env.NODE_ENV !== 'production') baseUrl = 'http://localhost:3000';
+    if (!baseUrl) throw new BadRequestException('PUBLIC_APP_URL must be configured before publishing public jobs');
+    return `${baseUrl.replace(/\/$/, '')}/jobs/${encodeURIComponent(organizationSlug)}/${encodeURIComponent(jobSlug)}`;
+  }
 
   private getOrgId(user: JwtPayload): string {
     if (!user.orgId) throw new ForbiddenException('No organization context');
@@ -124,6 +137,7 @@ export class RecruitmentService {
     const organizationId = this.getOrgId(user);
     return this.prisma.$transaction(async (tx) => {
       await this.validateOpeningRelations(tx, organizationId, dto.departmentId, dto.designationId);
+      if (dto.salaryMinimum != null && dto.salaryMaximum != null && dto.salaryMinimum > dto.salaryMaximum) throw new BadRequestException('Salary minimum must not exceed the maximum');
       const opening = await tx.jobOpening.create({
         data: {
           organizationId,
@@ -136,7 +150,19 @@ export class RecruitmentService {
           vacancyCount: dto.vacancyCount ?? 1,
           hireBy: dto.hireBy ? new Date(dto.hireBy) : undefined,
           status: dto.status ?? 'PENDING',
-          isPublished: dto.isPublished ?? false,
+          isPublished: false,
+          publicationStatus: 'DRAFT',
+          publicVisible: dto.publicVisible ?? true,
+          expiresAt: dto.expiresAt ? new Date(dto.expiresAt) : undefined,
+          responsibilities: dto.responsibilities,
+          requirements: dto.requirements,
+          qualifications: dto.qualifications,
+          skills: dto.skills ?? [],
+          employmentType: dto.employmentType as any,
+          salaryVisible: dto.salaryVisible ?? false,
+          salaryMinimum: dto.salaryMinimum,
+          salaryMaximum: dto.salaryMaximum,
+          salaryCurrency: dto.salaryCurrency ?? 'USD',
         },
       });
       await this.audit(tx, user, 'recruitment.job-opening.create', 'JobOpening', opening.id, undefined, {
@@ -174,11 +200,12 @@ export class RecruitmentService {
         include: {
           department: { select: { id: true, name: true } },
           designation: { select: { id: true, name: true } },
+          organization: { select: { slug: true } },
         },
       }),
       this.prisma.jobOpening.count({ where }),
     ]);
-    return { items, total, page, pageSize };
+    return { items: items.map(({ organization, ...opening }) => ({ ...opening, ...(opening.publicationStatus === 'PUBLISHED' ? { publicUrl: this.publicJobUrl(organization.slug, opening.slug) } : {}) })), total, page, pageSize };
   }
 
   async findJobOpening(user: JwtPayload, id: string) {
@@ -203,6 +230,9 @@ export class RecruitmentService {
     return this.prisma.$transaction(async (tx) => {
       const existing = await tx.jobOpening.findFirst({ where: { id, organizationId } });
       if (!existing) throw new NotFoundException('Job opening not found');
+      const salaryMinimum = dto.salaryMinimum ?? (existing.salaryMinimum == null ? undefined : Number(existing.salaryMinimum));
+      const salaryMaximum = dto.salaryMaximum ?? (existing.salaryMaximum == null ? undefined : Number(existing.salaryMaximum));
+      if (salaryMinimum != null && salaryMaximum != null && salaryMinimum > salaryMaximum) throw new BadRequestException('Salary minimum must not exceed the maximum');
       await this.validateOpeningRelations(
         tx,
         organizationId,
@@ -220,7 +250,17 @@ export class RecruitmentService {
           vacancyCount: dto.vacancyCount,
           hireBy: dto.hireBy ? new Date(dto.hireBy) : undefined,
           status: dto.status,
-          isPublished: dto.isPublished,
+          publicVisible: dto.publicVisible,
+          expiresAt: dto.expiresAt ? new Date(dto.expiresAt) : undefined,
+          responsibilities: dto.responsibilities,
+          requirements: dto.requirements,
+          qualifications: dto.qualifications,
+          skills: dto.skills,
+          employmentType: dto.employmentType as any,
+          salaryVisible: dto.salaryVisible,
+          salaryMinimum: dto.salaryMinimum,
+          salaryMaximum: dto.salaryMaximum,
+          salaryCurrency: dto.salaryCurrency,
         },
       });
       await this.audit(tx, user, 'recruitment.job-opening.update', 'JobOpening', id, {
@@ -237,7 +277,7 @@ export class RecruitmentService {
     const existing = await this.prisma.jobOpening.findFirst({ where: { id, organizationId } });
     if (!existing) throw new NotFoundException('Job opening not found');
     return this.prisma.$transaction(async (tx) => {
-      const updated = await tx.jobOpening.update({ where: { id }, data: { isArchived: true } });
+      const updated = await tx.jobOpening.update({ where: { id }, data: { isArchived: true, isPublished: false, publicationStatus: 'ARCHIVED' } });
       await this.audit(tx, user, 'recruitment.job-opening.archive', 'JobOpening', id, {
         isArchived: existing.isArchived,
       }, {
@@ -245,6 +285,73 @@ export class RecruitmentService {
       });
       return updated;
     });
+  }
+
+  async publishJobOpening(user: JwtPayload, id: string) {
+    this.requirePublicationManager(user);
+    const organizationId = this.getOrgId(user);
+    return this.prisma.$transaction(async (tx) => {
+      const opening = await tx.jobOpening.findFirst({ where: { id, organizationId, isArchived: false } });
+      if (!opening) throw new NotFoundException('Job opening not found');
+      if (!opening.title.trim() || !opening.description?.trim()) throw new BadRequestException('Add a job description before publishing');
+      if (opening.expiresAt && opening.expiresAt <= new Date()) throw new BadRequestException('An expired job cannot be published');
+      const organization = await tx.organization.findFirst({ where: { id: organizationId, status: 'ACTIVE', deletedAt: null }, select: { id: true, slug: true } });
+      if (!organization) throw new BadRequestException('Only active organizations can publish jobs');
+      const publicUrl = this.publicJobUrl(organization.slug, opening.slug);
+      const updated = await tx.jobOpening.update({ where: { id }, data: { publicationStatus: 'PUBLISHED', isPublished: true, status: 'ACTIVE', publishedAt: opening.publishedAt ?? new Date() } });
+      await this.audit(tx, user, 'recruitment.job-opening.publish', 'JobOpening', id, { publicationStatus: opening.publicationStatus }, { publicationStatus: 'PUBLISHED' });
+      return { ...updated, publicUrl };
+    });
+  }
+
+  async unpublishJobOpening(user: JwtPayload, id: string) {
+    this.requirePublicationManager(user);
+    const organizationId = this.getOrgId(user);
+    return this.prisma.$transaction(async (tx) => {
+      const opening = await tx.jobOpening.findFirst({ where: { id, organizationId, isArchived: false } });
+      if (!opening) throw new NotFoundException('Job opening not found');
+      const updated = await tx.jobOpening.update({ where: { id }, data: { publicationStatus: 'DRAFT', isPublished: false } });
+      await this.audit(tx, user, 'recruitment.job-opening.unpublish', 'JobOpening', id, { publicationStatus: opening.publicationStatus }, { publicationStatus: 'DRAFT' });
+      return updated;
+    });
+  }
+
+  async closeJobOpening(user: JwtPayload, id: string) {
+    this.requirePublicationManager(user);
+    const organizationId = this.getOrgId(user);
+    return this.prisma.$transaction(async (tx) => {
+      const opening = await tx.jobOpening.findFirst({ where: { id, organizationId, isArchived: false } });
+      if (!opening) throw new NotFoundException('Job opening not found');
+      const updated = await tx.jobOpening.update({ where: { id }, data: { publicationStatus: 'CLOSED', isPublished: false, status: 'CLOSED' } });
+      await this.audit(tx, user, 'recruitment.job-opening.close', 'JobOpening', id, { publicationStatus: opening.publicationStatus }, { publicationStatus: 'CLOSED' });
+      return updated;
+    });
+  }
+
+  async publicAnalytics(user: JwtPayload) {
+    const organizationId = this.getOrgId(user);
+    const jobs = await this.prisma.jobOpening.findMany({ where: { organizationId }, select: { id: true, title: true, publicationStatus: true } });
+    const [events, applications] = await Promise.all([
+      this.prisma.publicJobEvent.groupBy({ by: ['jobOpeningId', 'eventType'], where: { organizationId }, _count: { _all: true } }),
+      this.prisma.jobApplication.groupBy({ by: ['jobOpeningId'], where: { organizationId, stage: { not: 'WITHDRAWN' } }, _count: { _all: true } }),
+    ]);
+    return jobs.map((job) => {
+      const count = (type: string) => events.find((event) => event.jobOpeningId === job.id && event.eventType === type)?._count._all ?? 0;
+      const views = count('VIEW');
+      const submissions = applications.find((item) => item.jobOpeningId === job.id)?._count._all ?? 0;
+      return { jobOpeningId: job.id, title: job.title, publicationStatus: job.publicationStatus, views, applyClicks: count('APPLY_CLICK'), formStarts: count('APPLICATION_START'), submissions, conversionRate: views ? Math.round((submissions / views) * 10000) / 100 : 0 };
+    });
+  }
+
+  async applicationResume(user: JwtPayload, applicationId: string) {
+    const organizationId = this.getOrgId(user);
+    const application = await this.prisma.jobApplication.findFirst({ where: { id: applicationId, organizationId }, select: { resumeKey: true, resumeMimeType: true, resumeFilename: true, candidate: { select: { resumeKey: true, resumeMimeType: true, firstName: true, lastName: true } } } });
+    const key = application?.resumeKey ?? application?.candidate.resumeKey;
+    const mimeType = application?.resumeMimeType ?? application?.candidate.resumeMimeType;
+    const filename = application?.resumeFilename ?? `${application?.candidate.firstName ?? 'candidate'}-${application?.candidate.lastName ?? ''}-resume`;
+    if (!key || !mimeType) throw new NotFoundException('Resume not found');
+    if (!this.documentStorage) throw new NotFoundException('Resume storage is unavailable');
+    return { data: await this.documentStorage.read(key), mimeType, filename };
   }
 
   async createCandidate(user: JwtPayload, dto: CreateCandidateDto) {
@@ -459,14 +566,19 @@ export class RecruitmentService {
       });
       if (!opening) throw new NotFoundException('Job opening not found');
     }
-    return this.prisma.jobApplication.findMany({
+    const applications = await this.prisma.jobApplication.findMany({
       where: { organizationId, ...(jobOpeningId ? { jobOpeningId } : {}), ...(stage ? { stage } : {}) },
       orderBy: { updatedAt: 'desc' },
-      include: {
-        candidate: { select: { id: true, firstName: true, lastName: true, email: true } },
+      select: {
+        id: true, organizationId: true, candidateId: true, jobOpeningId: true, stage: true, appliedAt: true, movedAt: true, recruiterId: true, rejectionReason: true, notes: true, coverLetter: true, source: true, sourceReference: true, utmMedium: true, utmCampaign: true, consentAt: true, referenceNumber: true, resumeKey: true,
+        candidate: { select: { id: true, firstName: true, lastName: true, email: true, phone: true, currentLocation: true, currentEmploymentStatus: true, portfolioUrl: true, linkedInUrl: true, currentTitle: true, currentCompany: true, experienceYears: true, noticePeriod: true, skills: true, resumeKey: true } },
         jobOpening: { select: { id: true, title: true, status: true } },
         stageHistory: { orderBy: { createdAt: 'asc' } },
       },
+    });
+    return applications.map(({ resumeKey, candidate, ...application }) => {
+      const { resumeKey: candidateResumeKey, ...safeCandidate } = candidate;
+      return { ...application, candidate: safeCandidate, hasResume: Boolean(resumeKey || candidateResumeKey) };
     });
   }
 

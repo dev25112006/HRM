@@ -9,7 +9,10 @@ import {
   Post,
   Query,
   Req,
+  Res,
+  StreamableFile,
 } from '@nestjs/common';
+import type { Response } from 'express';
 import { AuthenticatedRequest } from '../auth/auth.types';
 import { JwtPayload } from '../auth/crypto';
 import { Permissions } from '../auth/decorators/permissions.decorator';
@@ -42,6 +45,30 @@ export class RecruitmentController {
   dashboard(@Req() req: AuthenticatedRequest) {
     return this.service.dashboard(req.user as JwtPayload);
   }
+
+  @Get('public-analytics')
+  @Permissions('recruitment.view.dashboard')
+  publicAnalytics(@Req() req: AuthenticatedRequest) { return this.service.publicAnalytics(req.user as JwtPayload); }
+
+  @Get('applications/:id/resume')
+  @Permissions('recruitment.view.applications')
+  async applicationResume(@Req() req: AuthenticatedRequest, @Param('id', ParseUUIDPipe) id: string, @Res({ passthrough: true }) res: Response) {
+    const result = await this.service.applicationResume(req.user as JwtPayload, id);
+    res.set({ 'Content-Type': result.mimeType, 'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(result.filename)}`, 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' });
+    return new StreamableFile(result.data);
+  }
+
+  @Post('job-openings/:id/publish')
+  @Permissions('recruitment.manage.job-openings')
+  publishJobOpening(@Req() req: AuthenticatedRequest, @Param('id', ParseUUIDPipe) id: string) { return this.service.publishJobOpening(req.user as JwtPayload, id); }
+
+  @Post('job-openings/:id/unpublish')
+  @Permissions('recruitment.manage.job-openings')
+  unpublishJobOpening(@Req() req: AuthenticatedRequest, @Param('id', ParseUUIDPipe) id: string) { return this.service.unpublishJobOpening(req.user as JwtPayload, id); }
+
+  @Post('job-openings/:id/close')
+  @Permissions('recruitment.manage.job-openings')
+  closeJobOpening(@Req() req: AuthenticatedRequest, @Param('id', ParseUUIDPipe) id: string) { return this.service.closeJobOpening(req.user as JwtPayload, id); }
 
   @Post('job-openings')
   @Permissions('recruitment.manage.job-openings')

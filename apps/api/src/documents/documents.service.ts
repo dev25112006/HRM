@@ -32,6 +32,7 @@ const DEFAULT_TYPES: Array<{ key: string; name: string; category: DocumentCatego
   { key: 'medical-fitness', name: 'Medical Fitness Certificate', category: 'OTHER', sensitive: true, requiresExpiry: true }, { key: 'training-certificate', name: 'Training Certificate', category: 'OTHER' },
   { key: 'professional-certification', name: 'Professional Certification', category: 'OTHER', requiresExpiry: true }, { key: 'other-document', name: 'Other Documents', category: 'OTHER' },
 ];
+const PROFESSIONAL_DOCUMENT_KEYS = new Set(['resume', 'aadhaar']);
 
 @Injectable()
 export class DocumentsService {
@@ -134,7 +135,15 @@ export class DocumentsService {
 
   private async profile(employee: EmployeeRow, includeSensitive: boolean) {
     const [types, versions] = await Promise.all([this.typesFor(employee), this.currentVersions(employee)]);
-    return this.buildProfile(employee, types, versions, includeSensitive);
+    const professional = await this.isProfessionalPlan(employee.organizationId);
+    const allowedTypes = professional ? types.filter((type) => PROFESSIONAL_DOCUMENT_KEYS.has(type.key)) : types;
+    const allowedIds = new Set(allowedTypes.map((type) => type.id));
+    return this.buildProfile(employee, allowedTypes, versions.filter((version) => allowedIds.has(version.documentTypeId)), includeSensitive);
+  }
+
+  private async isProfessionalPlan(organizationId: string) {
+    const subscription = await this.prisma.tenantSubscription.findUnique({ where: { organizationId }, include: { plan: { select: { key: true } } } });
+    return subscription?.plan.key === 'professional';
   }
 
   private buildProfile(employee: EmployeeRow, types: TypeRow[], versions: VersionRow[], includeSensitive: boolean) {
@@ -147,6 +156,7 @@ export class DocumentsService {
         id: version?.documentId ?? null,
         versionId: version?.versionId ?? null,
         documentTypeId: type.id,
+        key: type.key,
         name: type.name,
         category: type.category,
         isRequired: type.isRequired,
@@ -200,15 +210,18 @@ export class DocumentsService {
         JOIN "User" u ON u."id" = v."uploadedById"
         WHERE d."organizationId" = ${organizationId} AND d."employeeProfileId" IN (${employeeIds})`),
     ]);
+    const professional = await this.isProfessionalPlan(organizationId);
+    const visibleTypes = professional ? typeRows.filter((type) => PROFESSIONAL_DOCUMENT_KEYS.has(type.key)) : typeRows;
+    const visibleTypeIds = new Set(visibleTypes.map((type) => type.id));
     const typesByEmployee = new Map<string, TypeRow[]>();
-    for (const type of typeRows) {
+    for (const type of visibleTypes) {
       if (!type.employeeProfileId) continue;
       const employeeTypes = typesByEmployee.get(type.employeeProfileId) ?? [];
       employeeTypes.push(type);
       typesByEmployee.set(type.employeeProfileId, employeeTypes);
     }
     const versionsByEmployee = new Map<string, VersionRow[]>();
-    for (const version of versionRows) {
+    for (const version of versionRows.filter((item) => !professional || visibleTypeIds.has(item.documentTypeId))) {
       if (!version.employeeProfileId) continue;
       const employeeVersions = versionsByEmployee.get(version.employeeProfileId) ?? [];
       employeeVersions.push(version);
@@ -226,13 +239,43 @@ export class DocumentsService {
     await this.authorize(user, 'documents.self');
     const employee = await this.employee(user);
     await this.ensureDefaultTypes(employee.organizationId);
-    return this.profile(employee, true);
+    const [profile, subscription, usage, tenantUsage] = await Promise.all([
+      this.profile(employee, true),
+      this.prisma.tenantSubscription.findUnique({ where: { organizationId: employee.organizationId }, include: { plan: true } }),
+      this.query<{ documentCount: bigint; storageBytes: bigint }>(this.prisma, Prisma.sql`
+        SELECT COUNT(DISTINCT d."id") FILTER (WHERE d."currentVersionNumber" > 0)::bigint AS "documentCount",
+          COALESCE(SUM(v."fileSize"), 0)::bigint AS "storageBytes"
+        FROM "EmployeeDocument" d LEFT JOIN "DocumentVersion" v ON v."employeeDocumentId" = d."id" AND v."organizationId" = d."organizationId"
+        WHERE d."organizationId" = ${employee.organizationId} AND d."employeeProfileId" = ${employee.id}`),
+      this.query<{ storageBytes: bigint }>(this.prisma, Prisma.sql`SELECT COALESCE(SUM("fileSize"), 0)::bigint AS "storageBytes" FROM "DocumentVersion" WHERE "organizationId" = ${employee.organizationId}`),
+    ]);
+    const professional = subscription?.plan.key === 'professional';
+    const professionalUsage = professional ? await this.query<{ documentCount: bigint; storageBytes: bigint }>(this.prisma, Prisma.sql`
+      SELECT COUNT(DISTINCT d."id") FILTER (WHERE d."currentVersionNumber" > 0)::bigint AS "documentCount",
+        COALESCE(SUM(v."fileSize"), 0)::bigint AS "storageBytes"
+      FROM "EmployeeDocument" d JOIN "DocumentType" t ON t."id" = d."documentTypeId" AND t."organizationId" = d."organizationId"
+      LEFT JOIN "DocumentVersion" v ON v."employeeDocumentId" = d."id" AND v."organizationId" = d."organizationId"
+      WHERE d."organizationId" = ${employee.organizationId} AND d."employeeProfileId" = ${employee.id} AND t."key" IN ('resume','aadhaar')`) : null;
+    const current = professionalUsage?.[0] ?? usage[0] ?? { documentCount: 0n, storageBytes: 0n };
+    const snapshot = subscription?.entitlements && typeof subscription.entitlements === 'object' && !Array.isArray(subscription.entitlements)
+      ? subscription.entitlements as Record<string, unknown>
+      : (subscription?.plan.entitlements && typeof subscription.plan.entitlements === 'object' && !Array.isArray(subscription.plan.entitlements) ? subscription.plan.entitlements as Record<string, unknown> : {});
+    const planValues = subscription?.plan.entitlements && typeof subscription.plan.entitlements === 'object' && !Array.isArray(subscription.plan.entitlements) ? subscription.plan.entitlements as Record<string, unknown> : {};
+    const documentLimit = professional ? 2 : typeof snapshot.maxDocumentsPerEmployee === 'number' ? snapshot.maxDocumentsPerEmployee : typeof planValues.maxDocumentsPerEmployee === 'number' ? planValues.maxDocumentsPerEmployee : null;
+    const storageLimit = typeof snapshot.maxStorageMb === 'number' ? snapshot.maxStorageMb : typeof planValues.maxStorageMb === 'number' ? planValues.maxStorageMb : null;
+    return {
+      ...profile,
+      planKey: subscription?.plan.key ?? null,
+      uploadMaxFileSizeBytes: this.storage.maxFileSizeBytes(),
+      usage: { documentCount: Number(current.documentCount), employeeStorageBytes: Number(current.storageBytes), organizationStorageBytes: Number(tenantUsage[0]?.storageBytes ?? 0n), maxDocumentsPerEmployee: documentLimit, maxStorageMb: storageLimit },
+    };
   }
 
   async listTypes(user: JwtPayload) {
     const access = await this.authorizeSelfOrManager(user);
     await this.ensureDefaultTypes(access.organizationId);
-    return this.query(this.prisma, Prisma.sql`SELECT "id", "key", "name", "category"::text AS "category", "description", "isActive", "isSensitive", "employeeCanUpload", "requiresExpiry" FROM "DocumentType" WHERE "organizationId" = ${access.organizationId} AND "isActive" = TRUE ORDER BY "category", "name"`);
+    const types = await this.query<{ key: string } & Record<string, unknown>>(this.prisma, Prisma.sql`SELECT "id", "key", "name", "category"::text AS "category", "description", "isActive", "isSensitive", "employeeCanUpload", "requiresExpiry" FROM "DocumentType" WHERE "organizationId" = ${access.organizationId} AND "isActive" = TRUE ORDER BY "category", "name"`);
+    return await this.isProfessionalPlan(access.organizationId) ? types.filter((type) => PROFESSIONAL_DOCUMENT_KEYS.has(type.key)) : types;
   }
 
   async listEmployees(user: JwtPayload, query: EmployeeDocumentQueryDto) {
@@ -260,18 +303,40 @@ export class DocumentsService {
     const typeRows = await this.query<TypeRow>(this.prisma, Prisma.sql`SELECT "id", "key", "name", "category"::text AS "category", "description", "isSensitive", "employeeCanUpload", "requiresExpiry", "isActive", FALSE AS "isRequired" FROM "DocumentType" WHERE "id" = ${typeId} AND "organizationId" = ${access.organizationId} AND "isActive" = TRUE`);
     const type = typeRows[0];
     if (!type) throw new NotFoundException('Document type not found');
-    if (type.isSensitive && access.roleKey !== 'org_admin' && !access.permissions.includes('documents.sensitive.view')) throw new ForbiddenException('Sensitive document permission is required');
+    const subscription = await this.prisma.tenantSubscription.findUnique({ where: { organizationId: access.organizationId }, include: { plan: true } });
+    const professional = subscription?.plan.key === 'professional';
+    if (professional && !PROFESSIONAL_DOCUMENT_KEYS.has(type.key)) throw new ForbiddenException('Professional includes only Resume / CV and Aadhaar Card employee documents.');
+    if (type.isSensitive && !self && access.roleKey !== 'org_admin' && !access.permissions.includes('documents.sensitive.view')) throw new ForbiddenException('Sensitive document permission is required');
     if (self && !type.employeeCanUpload) throw new ForbiddenException('This document must be uploaded by an HR Manager or Organization Admin');
     if (type.requiresExpiry && !input.expiryDate) throw new BadRequestException('An expiry date is required for this document type');
+    const snapshot = subscription?.entitlements && typeof subscription.entitlements === 'object' && !Array.isArray(subscription.entitlements)
+      ? subscription.entitlements as Record<string, unknown>
+      : (subscription?.plan.entitlements && typeof subscription.plan.entitlements === 'object' && !Array.isArray(subscription.plan.entitlements) ? subscription.plan.entitlements as Record<string, unknown> : {});
+    const planValues = subscription?.plan.entitlements && typeof subscription.plan.entitlements === 'object' && !Array.isArray(subscription.plan.entitlements) ? subscription.plan.entitlements as Record<string, unknown> : {};
+    const maxDocumentsPerEmployee = professional ? 2 : typeof snapshot.maxDocumentsPerEmployee === 'number' ? snapshot.maxDocumentsPerEmployee : typeof planValues.maxDocumentsPerEmployee === 'number' ? planValues.maxDocumentsPerEmployee : null;
+    const maxStorageMb = typeof snapshot.maxStorageMb === 'number' ? snapshot.maxStorageMb : typeof planValues.maxStorageMb === 'number' ? planValues.maxStorageMb : null;
     const stored = await this.storage.save(file);
     try {
       return await this.prisma.$transaction(async (tx) => {
+        // Serialize uploads per tenant so concurrent writes cannot race past
+        // either the employee document-count cap or the organization quota.
+        await this.query(tx, Prisma.sql`SELECT "id" FROM "Organization" WHERE "id" = ${access.organizationId} FOR UPDATE`);
         await this.execute(tx, Prisma.sql`INSERT INTO "EmployeeDocument" ("id", "organizationId", "employeeProfileId", "documentTypeId", "currentVersionNumber", "updatedAt") VALUES (${randomUUID()}, ${access.organizationId}, ${employee.id}, ${type.id}, 0, NOW()) ON CONFLICT ("organizationId", "employeeProfileId", "documentTypeId") DO NOTHING`);
         const contextRows = await this.query<UploadContext>(tx, Prisma.sql`SELECT d."id", d."employeeProfileId", d."documentTypeId", d."currentVersionNumber", v."status"::text AS "currentStatus" FROM "EmployeeDocument" d LEFT JOIN "DocumentVersion" v ON v."employeeDocumentId" = d."id" AND v."version" = d."currentVersionNumber" WHERE d."organizationId" = ${access.organizationId} AND d."employeeProfileId" = ${employee.id} AND d."documentTypeId" = ${type.id} FOR UPDATE OF d`);
         const context = contextRows[0];
         if (!context) throw new NotFoundException('Employee document profile was not found');
         if (self && context.currentStatus === 'APPROVED') throw new ForbiddenException('Approved documents are read-only. Ask HR to authorize a replacement.');
         if (self && context.currentVersionNumber > 0 && !['REJECTED', 'RESUBMISSION_REQUIRED'].includes(context.currentStatus ?? '')) throw new ConflictException('This document is already submitted and cannot be replaced yet');
+        if (context.currentVersionNumber === 0 && maxDocumentsPerEmployee !== null) {
+          const countRows = await this.query<{ count: bigint }>(tx, professional
+            ? Prisma.sql`SELECT COUNT(*)::bigint AS count FROM "EmployeeDocument" d JOIN "DocumentType" t ON t."id" = d."documentTypeId" AND t."organizationId" = d."organizationId" WHERE d."organizationId" = ${access.organizationId} AND d."employeeProfileId" = ${employee.id} AND d."currentVersionNumber" > 0 AND t."key" IN ('resume','aadhaar')`
+            : Prisma.sql`SELECT COUNT(*)::bigint AS count FROM "EmployeeDocument" WHERE "organizationId" = ${access.organizationId} AND "employeeProfileId" = ${employee.id} AND "currentVersionNumber" > 0`);
+          if (Number(countRows[0]?.count ?? 0n) >= maxDocumentsPerEmployee) throw new ForbiddenException(`Your plan allows up to ${maxDocumentsPerEmployee} uploaded documents per employee.`);
+        }
+        if (maxStorageMb !== null) {
+          const storageRows = await this.query<{ bytes: bigint }>(tx, Prisma.sql`SELECT COALESCE(SUM("fileSize"), 0)::bigint AS bytes FROM "DocumentVersion" WHERE "organizationId" = ${access.organizationId}`);
+          if (Number(storageRows[0]?.bytes ?? 0n) + stored.fileSize > maxStorageMb * 1024 * 1024) throw new ForbiddenException(`The organization's ${maxStorageMb} MB document storage limit has been reached.`);
+        }
         const version = context.currentVersionNumber + 1;
         const versionId = randomUUID();
         await this.execute(tx, Prisma.sql`INSERT INTO "DocumentVersion" ("id", "organizationId", "employeeDocumentId", "version", "storageKey", "originalFilename", "mimeType", "fileSize", "status", "uploadedById", "expiryDate", "updatedAt") VALUES (${versionId}, ${access.organizationId}, ${context.id}, ${version}, ${stored.storageKey}, ${stored.originalFilename}, ${stored.mimeType}, ${stored.fileSize}, 'SUBMITTED', ${user.sub}, ${input.expiryDate ? new Date(input.expiryDate) : null}, NOW())`);
@@ -305,9 +370,10 @@ export class DocumentsService {
 
   async history(user: JwtPayload, documentId: string) {
     const access = await this.authorizeSelfOrManager(user);
-    const rows = await this.query<{ employeeProfileId: string; documentTypeId: string; isSensitive: boolean }>(this.prisma, Prisma.sql`SELECT d."employeeProfileId", d."documentTypeId", dt."isSensitive" FROM "EmployeeDocument" d JOIN "DocumentType" dt ON dt."id" = d."documentTypeId" AND dt."organizationId" = d."organizationId" WHERE d."id" = ${documentId} AND d."organizationId" = ${access.organizationId}`);
+    const rows = await this.query<{ employeeProfileId: string; documentTypeId: string; isSensitive: boolean; key: string }>(this.prisma, Prisma.sql`SELECT d."employeeProfileId", d."documentTypeId", dt."isSensitive", dt."key" FROM "EmployeeDocument" d JOIN "DocumentType" dt ON dt."id" = d."documentTypeId" AND dt."organizationId" = d."organizationId" WHERE d."id" = ${documentId} AND d."organizationId" = ${access.organizationId}`);
     const document = rows[0];
     if (!document) throw new NotFoundException('Document not found');
+    if (await this.isProfessionalPlan(access.organizationId) && !PROFESSIONAL_DOCUMENT_KEYS.has(document.key)) throw new NotFoundException('Document not found');
     const ownRows = await this.query<{ id: string }>(this.prisma, Prisma.sql`SELECT "id" FROM "EmployeeProfile" WHERE "userId" = ${user.sub} AND "organizationId" = ${access.organizationId} AND "deletedAt" IS NULL LIMIT 1`);
     if (document.employeeProfileId !== ownRows[0]?.id) {
       const manager = await this.authorize(user, 'documents.view');
@@ -318,9 +384,10 @@ export class DocumentsService {
 
   async file(user: JwtPayload, versionId: string): Promise<{ data: Buffer; mimeType: string; filename: string }> {
     const access = await this.authorizeSelfOrManager(user);
-    const rows = await this.query<{ storageKey: string; mimeType: string; filename: string; employeeProfileId: string; isSensitive: boolean; documentId: string }>(this.prisma, Prisma.sql`SELECT v."storageKey", v."mimeType", dt."name" || CASE WHEN LOWER(v."originalFilename") ~ '\\.(pdf|jpe?g|png)$' THEN substring(v."originalFilename" FROM '(\\.[^.]*)$') ELSE '' END AS "filename", d."employeeProfileId", dt."isSensitive", d."id" AS "documentId" FROM "DocumentVersion" v JOIN "EmployeeDocument" d ON d."id" = v."employeeDocumentId" AND d."organizationId" = v."organizationId" JOIN "DocumentType" dt ON dt."id" = d."documentTypeId" AND dt."organizationId" = d."organizationId" WHERE v."id" = ${versionId} AND v."organizationId" = ${access.organizationId}`);
+    const rows = await this.query<{ storageKey: string; mimeType: string; filename: string; employeeProfileId: string; isSensitive: boolean; documentId: string; key: string }>(this.prisma, Prisma.sql`SELECT v."storageKey", v."mimeType", dt."key", dt."name" || CASE WHEN LOWER(v."originalFilename") ~ '\\.(pdf|jpe?g|png)$' THEN substring(v."originalFilename" FROM '(\\.[^.]*)$') ELSE '' END AS "filename", d."employeeProfileId", dt."isSensitive", d."id" AS "documentId" FROM "DocumentVersion" v JOIN "EmployeeDocument" d ON d."id" = v."employeeDocumentId" AND d."organizationId" = v."organizationId" JOIN "DocumentType" dt ON dt."id" = d."documentTypeId" AND dt."organizationId" = d."organizationId" WHERE v."id" = ${versionId} AND v."organizationId" = ${access.organizationId}`);
     const row = rows[0];
     if (!row) throw new NotFoundException('Document version not found');
+    if (await this.isProfessionalPlan(access.organizationId) && !PROFESSIONAL_DOCUMENT_KEYS.has(row.key)) throw new NotFoundException('Document version not found');
     const ownRows = await this.query<{ id: string }>(this.prisma, Prisma.sql`SELECT "id" FROM "EmployeeProfile" WHERE "userId" = ${user.sub} AND "organizationId" = ${access.organizationId} AND "deletedAt" IS NULL LIMIT 1`);
     if (ownRows[0]?.id !== row.employeeProfileId) {
       const manager = await this.authorize(user, 'documents.view');
@@ -334,7 +401,8 @@ export class DocumentsService {
   async typesForManagement(user: JwtPayload) {
     const access = await this.authorize(user, 'documents.view');
     await this.ensureDefaultTypes(access.organizationId);
-    return this.query(this.prisma, Prisma.sql`SELECT "id", "key", "name", "category"::text AS "category", "description", "isActive", "isSensitive", "employeeCanUpload", "requiresExpiry" FROM "DocumentType" WHERE "organizationId" = ${access.organizationId} ORDER BY "category", "name"`);
+    const types = await this.query<{ key: string } & Record<string, unknown>>(this.prisma, Prisma.sql`SELECT "id", "key", "name", "category"::text AS "category", "description", "isActive", "isSensitive", "employeeCanUpload", "requiresExpiry" FROM "DocumentType" WHERE "organizationId" = ${access.organizationId} ORDER BY "category", "name"`);
+    return await this.isProfessionalPlan(access.organizationId) ? types.filter((type) => PROFESSIONAL_DOCUMENT_KEYS.has(type.key)) : types;
   }
 
   async createType(user: JwtPayload, input: CreateDocumentTypeDto) {

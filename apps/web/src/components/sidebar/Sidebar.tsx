@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { Home, Users, Calendar, FileText, DollarSign, Briefcase, Clipboard, BarChart, Bot, Settings, Circle, Crown } from "lucide-react";
+import { BrandLogo } from '@/components/branding/BrandLogo';
 
 export function Sidebar() {
   const pathname = window.location.pathname;
@@ -25,7 +26,7 @@ export function Sidebar() {
   return (
     <nav className="fixed inset-y-0 left-0 z-50 w-24 transition-all duration-300 bg-navy-900 border-r border-navy-800">
       <div className="flex h-16 items-center px-3">
-        <div className="flex-1 text-white font-bold text-sm">People Pilot</div>
+        <BrandLogo className="h-10 w-14 rounded-md" />
       </div>
       <div className="flex-1 space-y-2 px-2">
         {navItems.map((item) => {
@@ -34,7 +35,7 @@ export function Sidebar() {
             <Link
               key={item.href}
               href={item.href}
-              className={`rounded-lg px-3 py-2 flex items-center gap-2 text-sm font-medium transition-colors ${isActive ? "bg-purple-600/20 text-purple-400" : "text-slate-400 hover:bg-navy-800 hover:text-white"}`}
+              className={`rounded-lg px-3 py-2 flex items-center gap-2 text-sm font-medium transition-colors ${isActive ? "bg-amber-600/20 text-amber-400" : "text-slate-400 hover:bg-navy-800 hover:text-white"}`}
             >
               {item.icon && <i className={`lucide-${item.icon} h-4 w-4`} />}{item.label}
             </Link>
@@ -48,7 +49,7 @@ export function Sidebar() {
             <Link
               key={item.href}
               href={item.href}
-              className={`rounded-lg px-3 py-2 flex items-center gap-2 text-xs font-medium transition-colors ${item.isSpecial ? (isActive ? "border-purple-500 text-purple-400" : "text-slate-400 hover:bg-navy-800 hover:text-white") : (isActive ? "bg-purple-600/20 text-purple-400" : "text-slate-400 hover:bg-navy-800 hover:text-white")}`}
+              className={`rounded-lg px-3 py-2 flex items-center gap-2 text-xs font-medium transition-colors ${item.isSpecial ? (isActive ? "border-amber-500 text-amber-400" : "text-slate-400 hover:bg-navy-800 hover:text-white") : (isActive ? "bg-amber-600/20 text-amber-400" : "text-slate-400 hover:bg-navy-800 hover:text-white")}`}
             >
               {item.icon && <i className={`lucide-${item.icon} h-4 w-4`} />}{item.label}
             </Link>

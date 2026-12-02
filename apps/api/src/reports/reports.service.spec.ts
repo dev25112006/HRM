@@ -38,6 +38,30 @@ describe('ReportsService access boundaries', () => {
     await expect(service.overview(actor, {})).rejects.toBeInstanceOf(ForbiddenException);
   });
 
+  it('requires reports.view to open organization overview for non-admin roles', async () => {
+    prisma.organizationMembership.findFirst.mockResolvedValue({ role: { key: 'hr_manager', permissions: [{ permission: { key: 'employees.view' } }] } });
+    await expect(service.overview({ ...actor, role: 'hr_manager' }, {})).rejects.toThrow('Missing reports.view permission');
+  });
+
+  it('serves only permission-authorized report sections within the active organization', async () => {
+    prisma.organizationMembership.findFirst.mockResolvedValue({ role: { key: 'hr_manager', permissions: [
+      { permission: { key: 'reports.view' } }, { permission: { key: 'employees.view' } },
+    ] } });
+    prisma.employeeProfile.count.mockResolvedValue(0);
+    prisma.employeeProfile.groupBy.mockResolvedValue([]);
+    prisma.employeeProfile.findMany.mockResolvedValue([]);
+    prisma.department.findMany.mockResolvedValue([]);
+    prisma.designation.findMany.mockResolvedValue([]);
+    prisma.employmentRecord.count.mockResolvedValue(0);
+
+    const result = await service.overview({ ...actor, role: 'hr_manager' }, { organizationId: 'org-other' } as never);
+
+    expect(result.scope).toBe('organization');
+    expect(result.organizationId).toBe('org-own');
+    expect(Object.keys(result.sections)).toEqual(['workforce']);
+    expect(prisma.employeeProfile.count).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ organizationId: 'org-own' }) }));
+  });
+
   it('keeps organization report queries bound to the active membership despite a foreign organizationId filter', async () => {
     prisma.organizationMembership.findFirst.mockResolvedValue({ role: { key: 'hr_manager', permissions: [{ permission: { key: 'employees.view' } }] } });
     prisma.employeeProfile.count.mockResolvedValue(0);

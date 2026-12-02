@@ -128,7 +128,7 @@ export class AuthService {
   }
 
   private async activeMembership(userId: string, organizationId?: string) {
-    const where: any = { userId, isActive: true };
+    const where: any = { userId, isActive: true, accountAccessStatus: 'ACTIVE' };
     if (organizationId) {
       where.organizationId = organizationId;
     }
@@ -137,13 +137,20 @@ export class AuthService {
       include: { role: { include: { permissions: { include: { permission: true } } } }, organization: true },
       orderBy: { joinedAt: 'asc' },
     });
-    if (!membership || !membership.organization || membership.organization.status !== 'ACTIVE') throw new UnauthorizedException('No active organization membership');
-    const permissions = membership.role?.permissions.map((rp) => rp.permission.key) ?? [];
+    if (!membership) {
+      const blocked = await this.prisma.organizationMembership.findFirst({ where: { userId, isActive: true, accountAccessStatus: 'BLOCKED', ...(organizationId ? { organizationId } : {}) }, select: { id: true } });
+      if (blocked) throw new UnauthorizedException('ACCOUNT_BLOCKED');
+      throw new UnauthorizedException('No active organization membership');
+    }
+    if (!membership.organization || membership.organization.status !== 'ACTIVE') throw new UnauthorizedException('No active organization membership');
+    if (membership.role && membership.role.scope !== RoleScope.ORGANIZATION) throw new UnauthorizedException('Invalid organization role');
+    const permissions = membership.role?.permissions.map((rp) => rp.permission.key).filter((key) => !key.startsWith('platform.')) ?? [];
     return { membership, permissions };
   }
 
-  async login(email: string, password: string, meta: { ipAddress?: string; userAgent?: string }) {
+  async login(email: string, password: string, meta: { ipAddress?: string; userAgent?: string; previousRefreshTokens?: string[]; previousAccessTokens?: string[] }) {
     const user = await this.validateCredentials(email, password);
+    let result: Awaited<ReturnType<AuthService['issueSession']>>;
     if (user.platformRole) {
       if (user.platformRole.scope !== RoleScope.PLATFORM) {
         throw new UnauthorizedException('Invalid credentials');
@@ -151,12 +158,19 @@ export class AuthService {
 
       // Platform identity is an explicitly separate authority scope. Do not
       // silently downgrade it to whichever tenant membership happens to sort first.
-      return this.issueSession(user, null, user.platformRole.key, [], meta);
+      const permissions = user.platformRole.permissions.map(({ permission }) => permission.key);
+      result = await this.issueSession(user, null, user.platformRole.key, permissions, meta);
+    } else {
+      // No platformRole: user relies on organization membership.
+      const { membership, permissions } = await this.activeMembership(user.id);
+      result = await this.issueSession(user, membership, membership.role?.key ?? null, permissions, meta);
     }
 
-    // No platformRole: user relies on organization membership.
-    const { membership, permissions } = await this.activeMembership(user.id);
-    return this.issueSession(user, membership, membership.role?.key ?? null, permissions, meta);
+    // Password and role were validated before revoking the prior browser
+    // session. Account switching cannot leave the old platform JWT usable.
+    for (const token of new Set(meta.previousAccessTokens ?? [])) await this.logout(undefined, token);
+    for (const token of new Set(meta.previousRefreshTokens ?? [])) await this.logout(token);
+    return result;
   }
 
   private async issueSession(
@@ -275,7 +289,7 @@ export class AuthService {
         throw new ForbiddenException('Configured platform demo account has an invalid role');
       }
       role = user.platformRole.key;
-      permissions = [];
+      permissions = user.platformRole.permissions.map(({ permission }) => permission.key);
     } else {
       membership = user.memberships?.[0] ?? null;
       if (
@@ -292,7 +306,7 @@ export class AuthService {
       }
       role = membership.role.key;
       permissions =
-        membership.role.permissions?.map((rp) => rp.permission.key) ?? [];
+        membership.role.permissions?.map((rp) => rp.permission.key).filter((key) => !key.startsWith('platform.')) ?? [];
     }
 
     const result = await this.issueSession(
@@ -339,24 +353,31 @@ export class AuthService {
           userId: session.userId,
           organizationId: session.organizationId,
           isActive: true,
+          accountAccessStatus: 'ACTIVE',
         },
         include: {
           role: { include: { permissions: { include: { permission: true } } } },
           organization: true,
         },
       });
-      if (!activeMembership || !activeMembership.organization) {
+      if (!activeMembership) {
+        const blocked = await this.prisma.organizationMembership.findFirst({ where: { userId: session.userId, organizationId: session.organizationId, accountAccessStatus: 'BLOCKED' }, select: { id: true } });
+        if (blocked) throw new UnauthorizedException('ACCOUNT_BLOCKED');
+        throw new UnauthorizedException('No active membership');
+      }
+      if (!activeMembership.organization || activeMembership.organization.status !== 'ACTIVE') {
         throw new UnauthorizedException('No active membership');
       }
       membership = activeMembership;
       role = membership.role?.key ?? null;
-      permissions = membership.role?.permissions.map((rp) => rp.permission.key) ?? [];
+      permissions = membership.role?.permissions.map((rp) => rp.permission.key).filter((key) => !key.startsWith('platform.')) ?? [];
     } else {
       const platformRole = session.user.platformRole;
       if (!platformRole || platformRole.scope !== RoleScope.PLATFORM) {
         throw new UnauthorizedException('No active platform role');
       }
       role = platformRole.key;
+      permissions = platformRole.permissions.map(({ permission }) => permission.key);
     }
 
     // rotate refresh token
@@ -439,7 +460,7 @@ export class AuthService {
         },
         organization: null,
         role: user.platformRole.key,
-        permissions: [],
+        permissions: user.platformRole.permissions.map(({ permission }) => permission.key),
         mustChangePassword: user.mustChangePassword,
       };
     }
@@ -452,10 +473,23 @@ export class AuthService {
       where: { organizationId: membership.organizationId },
       include: { plan: { select: { entitlements: true } } },
     });
-    const entitlementSnapshot = subscription?.entitlements ?? subscription?.plan.entitlements;
-    const planModules = entitlementSnapshot && typeof entitlementSnapshot === 'object' && !Array.isArray(entitlementSnapshot)
-      ? (entitlementSnapshot as Record<string, unknown>).modules
-      : undefined;
+    const snapshotValues = subscription?.entitlements && typeof subscription.entitlements === 'object' && !Array.isArray(subscription.entitlements)
+      ? subscription.entitlements as Record<string, unknown> : null;
+    const catalogValues = subscription?.plan.entitlements && typeof subscription.plan.entitlements === 'object' && !Array.isArray(subscription.plan.entitlements)
+      ? subscription.plan.entitlements as Record<string, unknown> : null;
+    const entitlementValues = snapshotValues || catalogValues ? { ...(catalogValues ?? {}), ...(snapshotValues ?? {}) } : null;
+    const configuredModules = Array.isArray(snapshotValues?.modules) ? snapshotValues.modules : catalogValues?.modules;
+    const moduleKeys = Array.isArray(configuredModules) && configuredModules.every((module) => typeof module === 'string')
+      ? [...configuredModules] as string[]
+      : entitlementValues ? [] : undefined;
+    if (moduleKeys && entitlementValues) {
+      const booleanModules: Array<[string, string]> = [
+        ['aiChatbot', 'ai-reporting'], ['assetManagement', 'asset-management'],
+        ['employeeHelpdesk', 'employee-helpdesk'], ['trainingDevelopment', 'training-development'],
+      ];
+      for (const [flag, key] of booleanModules) if (entitlementValues[flag] === true && !moduleKeys.includes(key)) moduleKeys.push(key);
+    }
+    const planModules = moduleKeys;
 
     return {
       user: {

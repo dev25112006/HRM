@@ -1,0 +1,15 @@
+'use client';
+
+import { useCallback, useEffect, useState } from 'react';
+import Link from 'next/link';
+import { apiFetch } from '@/lib/http';
+
+type Item = { id: string; title: string; message: string; eventType: string; createdAt: string; readAt: string | null; relatedEntityType?: string | null; relatedEntityId?: string | null };
+export default function NotificationHistoryPage() {
+  const [items, setItems] = useState<Item[]>([]); const [error, setError] = useState(''); const [loading, setLoading] = useState(true);
+  const load = useCallback(async () => { try { const response = await apiFetch('/notifications'); if (!response.ok) throw new Error('Unable to load notification history.'); setItems(await response.json()); } catch (e) { setError(e instanceof Error ? e.message : 'Unable to load notification history.'); } finally { setLoading(false); } }, []);
+  useEffect(() => { void load(); }, [load]);
+  const readAll = async () => { await apiFetch('/notifications/read-all', { method: 'PATCH' }); await load(); };
+  const href = (item: Item) => item.relatedEntityType === 'LeaveApplication' ? `/leave?application=${encodeURIComponent(item.relatedEntityId ?? '')}` : item.relatedEntityType === 'AttendanceRecord' ? '/attendance' : item.relatedEntityType === 'OrganizationMembership' ? '/settings/account-access' : null;
+  return <section className="mx-auto max-w-3xl space-y-4"><header className="flex items-center justify-between"><div><h1 className="text-2xl font-semibold">Notification history</h1><p className="mt-1 text-sm text-muted-foreground">Recent organization updates for your account.</p></div><button type="button" onClick={() => void readAll()} className="rounded-lg border border-border px-3 py-2 text-sm">Mark all read</button></header>{error && <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p>}{loading ? <p className="rounded-xl border border-border bg-card p-5">Loading notifications…</p> : items.length ? <ul className="divide-y divide-border rounded-xl border border-border bg-card">{items.map((item) => { const destination = href(item); return <li key={item.id} className={`p-4 ${!item.readAt ? 'bg-primary/5' : ''}`}><div className="flex items-start justify-between gap-4"><div>{destination ? <Link href={destination} onClick={() => void apiFetch(`/notifications/${item.id}/read`, { method: 'PATCH' })} className="font-medium hover:underline">{item.title}</Link> : <p className="font-medium">{item.title}</p>}<p className="mt-1 text-sm text-muted-foreground">{item.message}</p><time className="mt-2 block text-xs text-muted-foreground">{new Date(item.createdAt).toLocaleString()}</time></div>{!item.readAt && <button type="button" onClick={async () => { await apiFetch(`/notifications/${item.id}/read`, { method: 'PATCH' }); await load(); }} className="text-xs text-primary">Mark read</button>}</div></li>; })}</ul> : <div className="rounded-xl border border-border bg-card p-8 text-center text-sm text-muted-foreground">No notifications yet.</div>}</section>;
+}

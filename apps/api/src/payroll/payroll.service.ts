@@ -598,7 +598,18 @@ export class PayrollService {
     if (record.payrollPeriod.status !== PayrollPeriodStatus.FINALIZED && !managerAccess) {
       throw new ForbiddenException('Payslips are available after payroll is finalized');
     }
-    return record;
+    if (managerAccess || await this.hasDetailedPayslips(organizationId)) return { ...record, payslipDetailLevel: 'DETAILED' };
+    const { calculationDetails: _calculationDetails, ...standard } = record;
+    return { ...standard, payslipDetailLevel: 'STANDARD' };
+  }
+
+  private async hasDetailedPayslips(organizationId: string): Promise<boolean> {
+    const subscription = await this.prisma.tenantSubscription.findUnique({ where: { organizationId }, include: { plan: true } });
+    const snapshot = subscription?.entitlements && typeof subscription.entitlements === 'object' && !Array.isArray(subscription.entitlements)
+      ? subscription.entitlements as Record<string, unknown>
+      : subscription?.plan.entitlements && typeof subscription.plan.entitlements === 'object' && !Array.isArray(subscription.plan.entitlements)
+        ? subscription.plan.entitlements as Record<string, unknown> : {};
+    return snapshot.detailedPayslips === true;
   }
 
   async findMyPayrollRecords(user: JwtPayload) {
@@ -608,14 +619,22 @@ export class PayrollService {
       select: { id: true },
     });
     if (!employee) throw new NotFoundException('Employee profile not found');
-    return this.prisma.payrollRecord.findMany({
+    const [records, detailed] = await Promise.all([this.prisma.payrollRecord.findMany({
       where: {
         organizationId,
         employeeProfileId: employee.id,
         payrollPeriod: { is: { status: PayrollPeriodStatus.FINALIZED } },
       },
       orderBy: { payrollPeriod: { startDate: 'desc' } },
-      include: { payrollPeriod: { select: { startDate: true, endDate: true, status: true } } },
+      include: {
+        payrollPeriod: { select: { startDate: true, endDate: true, status: true } },
+        employeeProfile: { select: { employeeId: true, user: { select: { firstName: true, lastName: true } } } },
+      },
+    }), this.hasDetailedPayslips(organizationId)]);
+    return records.map((record) => {
+      if (detailed) return { ...record, payslipDetailLevel: 'DETAILED' };
+      const { calculationDetails: _calculationDetails, ...standard } = record;
+      return { ...standard, payslipDetailLevel: 'STANDARD' };
     });
   }
 

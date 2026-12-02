@@ -54,6 +54,18 @@ export class EmployeeInvitationService {
         tx.organizationInvitation.count({ where: { organizationId, status: 'PENDING', expiresAt: { gt: new Date() } } }),
       ]);
       await this.planEntitlementService.enforceRegisteredUserLimit(tx, organizationId, registeredUsers + reservedInvitations + 1);
+      if (targetRole.key === 'employee') {
+        const [employees, pendingEmployeeInvitations] = await Promise.all([
+          this.planEntitlementService.countBillableEmployees(tx, organizationId),
+          tx.organizationInvitation.findMany({ where: { organizationId, status: 'PENDING', expiresAt: { gt: new Date() }, role: { key: 'employee' } }, select: { email: true } }),
+        ]);
+        const pendingEmails = [...new Set(pendingEmployeeInvitations.map(({ email }) => email.toLowerCase()))];
+        const alreadyRepresented = pendingEmails.length
+          ? await tx.organizationMembership.count({ where: { organizationId, role: { key: 'employee' }, user: { email: { in: pendingEmails }, deletedAt: null, platformRoleId: null } } })
+          : 0;
+        const unrepresentedPending = Math.max(0, pendingEmails.length - alreadyRepresented);
+        await this.planEntitlementService.enforceEmployeeLimit(tx, organizationId, employees + unrepresentedPending + 1);
+      }
       return tx.organizationInvitation.create({ data: { organizationId, email, roleId: targetRole.id, tokenHash, expiresAt, invitedById: userId, status: 'PENDING' } });
     });
 
@@ -80,6 +92,13 @@ export class EmployeeInvitationService {
         tx.organizationInvitation.count({ where: { organizationId: invitation.organizationId, status: 'PENDING', expiresAt: { gt: new Date() } } }),
       ]);
       await this.planEntitlementService.enforceRegisteredUserLimit(tx, invitation.organizationId, Math.max(registeredUsers + 1, registeredUsers + reservedInvitations));
+      if (invitation.role?.key === 'employee') {
+        const [employees, pendingEmployeeInvitations] = await Promise.all([
+          this.planEntitlementService.countBillableEmployees(tx, invitation.organizationId),
+          tx.organizationInvitation.count({ where: { organizationId: invitation.organizationId, status: 'PENDING', expiresAt: { gt: new Date() }, role: { key: 'employee' } } }),
+        ]);
+        await this.planEntitlementService.enforceEmployeeLimit(tx, invitation.organizationId, employees + pendingEmployeeInvitations);
+      }
       const user = await tx.user.create({ data: { email: invitation.email, passwordHash: hashedPassword, firstName: 'New', lastName: 'Employee', isActive: true } });
       const membership = await tx.organizationMembership.create({ data: { userId: user.id, organizationId: invitation.organizationId, roleId: invitation.roleId ?? undefined, isActive: true, joinedAt: new Date() } });
       await tx.organizationInvitation.update({ where: { id: invitation.id }, data: { status: 'REDEEMED', redeemedAt: new Date() } });

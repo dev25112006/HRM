@@ -2,6 +2,7 @@
 
 import { useState } from 'react';
 import Link from 'next/link';
+import { BrandLogo } from '@/components/branding/BrandLogo';
 
 export default function BookDemoPage() {
   const [demoError, setDemoError] = useState<string | null>(null);
@@ -16,20 +17,20 @@ export default function BookDemoPage() {
 
   return (
     <div className="min-h-screen bg-white text-slate-900">
-      <header className="border-b border-slate-200 bg-white">
+      <header className="border-b border-sidebar-border bg-sidebar text-sidebar-foreground">
         <div className="mx-auto flex max-w-7xl items-center justify-between px-6 py-4">
-          <div className="text-xl font-bold text-blue-600">People Pilot</div>
-          <nav className="hidden gap-6 text-sm font-medium text-slate-600 md:flex">
-            <Link href="/" className="hover:text-blue-600">Home</Link>
-            <Link href="/features" className="hover:text-blue-600">Features</Link>
-            <Link href="/pricing" className="hover:text-blue-600">Pricing</Link>
-            <Link href="/contact" className="hover:text-blue-600">Contact</Link>
+          <Link href="/" aria-label="People Pilot home"><BrandLogo className="h-11 w-44 rounded-md" /></Link>
+          <nav className="hidden gap-6 text-sm font-medium text-slate-200 md:flex">
+            <Link href="/" className="hover:text-amber-400">Home</Link>
+            <Link href="/features" className="hover:text-amber-400">Features</Link>
+            <Link href="/pricing" className="hover:text-amber-400">Pricing</Link>
+            <Link href="/contact" className="hover:text-amber-400">Contact</Link>
           </nav>
           <div className="flex gap-3">
             <Link href="/login" className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-medium">
               Login
             </Link>
-            <Link href="/book-demo" className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white">
+            <Link href="/book-demo" className="rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground">
               Book Demo
             </Link>
           </div>
@@ -93,9 +94,9 @@ export default function BookDemoPage() {
         <div className="mx-auto max-w-7xl px-6 text-sm text-slate-500">
           <p>People Pilot - Cloud-hosted human resource management.</p>
           <div className="mt-3 flex gap-4">
-            <Link href="/features" className="hover:text-blue-600">Features</Link>
-            <Link href="/pricing" className="hover:text-blue-600">Pricing</Link>
-            <Link href="/contact" className="hover:text-blue-600">Contact</Link>
+            <Link href="/features" className="hover:text-amber-400">Features</Link>
+            <Link href="/pricing" className="hover:text-amber-400">Pricing</Link>
+            <Link href="/contact" className="hover:text-amber-400">Contact</Link>
           </div>
         </div>
       </footer>

@@ -9,11 +9,11 @@ export class ProvisioningService {
   constructor(private readonly prisma: PrismaService) {}
 
   /** Internal CLI-only path for non-billing trials in a verified staging environment. */
-  async createStagingDemoTrial(tx: Prisma.TransactionClient, organizationId: string, planKey: 'professional' | 'enterprise', expectedSeatLimit: 10 | 50) {
+  async createStagingDemoTrial(tx: Prisma.TransactionClient, organizationId: string, planKey: 'professional' | 'enterprise', expectedSeatLimit: 15 | 60) {
     if (process.env.NODE_ENV !== 'production' || process.env.DEPLOYMENT_ENV !== 'staging') {
       throw new ConflictException('STAGING_DEMO_TRIALS_REQUIRE_STAGING');
     }
-    const expected = planKey === 'professional' ? 10 : 50;
+    const expected = planKey === 'professional' ? 15 : 60;
     if (expectedSeatLimit !== expected) throw new ConflictException('STAGING_DEMO_PLAN_LIMIT_MISMATCH');
     const plan = await tx.subscriptionPlan.findFirst({
       where: { key: planKey, isActive: true, product: { slug: 'hrm', isActive: true } },

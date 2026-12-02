@@ -25,7 +25,7 @@ export type PaidProvisioning = {
 export type PlatformDemoRequest = { id: string; name: string; email: string; company: string; phone?: string | null; message?: string | null; status: string; createdAt: string };
 export type PlatformPlan = { id: string; key: string; name: string; description?: string | null; isActive: boolean; entitlements?: Record<string, unknown> | null; product?: { slug: string; name: string; isActive: boolean } | null; prices?: Array<{ id: string; billingInterval: 'MONTHLY' | 'YEARLY' | 'ONE_TIME'; amountMinor: number; currency: string; version: number; isActive?: boolean }> };
 export type PlanModuleOption = { key: string; label: string };
-export type PlatformSubscription = { id: string; organizationId: string; planId: string; priceId?: string | null; status: string; startsAt: string; endsAt?: string | null; trialEndsAt?: string | null; plan?: PlatformPlan; price?: { id: string; billingInterval: 'MONTHLY' | 'YEARLY' | 'ONE_TIME'; amountMinor: number; currency: string } | null; scheduledChange?: { targetPlanName: string; effectiveAt: string; seatLimit: number | null } | null; usage?: { registeredUsers: number; seatLimit: number | null; availableSeats: number | null; flatMonthlyFeeMinor: number | null; perUserMonthlyFeeMinor: number; monthlyTotalMinor: number | null } };
+export type PlatformSubscription = { id: string; organizationId: string; planId: string; priceId?: string | null; status: string; startsAt: string; endsAt?: string | null; trialEndsAt?: string | null; plan?: PlatformPlan; price?: { id: string; billingInterval: 'MONTHLY' | 'YEARLY' | 'ONE_TIME'; amountMinor: number; currency: string } | null; scheduledChange?: { targetPlanName: string; effectiveAt: string; seatLimit: number | null; employeeLimit?: number | null; billingInterval?: 'MONTHLY' | 'YEARLY' } | null; usage?: { registeredUsers: number; employeeCount: number; seatLimit: number | null; employeeLimit: number | null; availableSeats: number | null; availableEmployees: number | null; flatMonthlyFeeMinor: number | null; perUserMonthlyFeeMinor: number; billingInterval: 'MONTHLY' | 'YEARLY' | null; billingTotalMinor: number | null; monthlyTotalMinor: number | null } };
 export type PlatformAuditLog = { id: string; userId?: string | null; organizationId?: string | null; action: string; entityType: string; entityId: string; createdAt: string };
 export type Paginated<T> = { data: T[]; meta: { page: number; pageSize: number; total: number; totalPages: number } };
 export type PlatformSubscriptionOverviewRow = {
@@ -38,7 +38,9 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   if (!res.ok) {
     let message = `HTTP ${res.status}`;
     try { const body = await res.json(); message = body?.message ?? body?.error ?? message; } catch {}
-    throw new Error(Array.isArray(message) ? message.join(', ') : message);
+    const error = new Error(Array.isArray(message) ? message.join(', ') : message) as Error & { status: number };
+    error.status = res.status;
+    throw error;
   }
   if (res.status === 204) return undefined as T;
   return (await res.json()) as T;

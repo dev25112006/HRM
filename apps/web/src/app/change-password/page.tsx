@@ -4,6 +4,7 @@ import { useState, type FormEvent } from 'react';
 import { useRouter } from 'next/navigation';
 import { AuthError, changeFirstLoginPassword, fetchMe } from '@/lib/auth';
 import { useAuth } from '@/lib/use-auth';
+import { BrandLogo } from '@/components/branding/BrandLogo';
 
 export default function FirstLoginPasswordPage() {
   const { user, loading } = useAuth();
@@ -32,7 +33,7 @@ export default function FirstLoginPasswordPage() {
 
   return <main className="mx-auto max-w-lg px-4 py-12 sm:py-20">
     <form onSubmit={submit} className="space-y-5 rounded-2xl border border-border bg-card p-6 shadow-sm sm:p-8">
-      <div><p className="text-sm font-semibold text-primary">People Pilot</p><h1 className="mt-3 text-2xl font-semibold tracking-tight">Set a new password</h1><p className="mt-2 text-sm text-muted-foreground">For account security, change your temporary password before continuing to your workspace.</p></div>
+      <div><div className="-mx-6 -mt-6 mb-5 rounded-t-2xl bg-sidebar px-6 py-4 text-sidebar-foreground sm:-mx-8 sm:-mt-8 sm:px-8"><BrandLogo className="h-11 w-44" /></div><h1 className="mt-3 text-2xl font-semibold tracking-tight">Set a new password</h1><p className="mt-2 text-sm text-muted-foreground">For account security, change your temporary password before continuing to your workspace.</p></div>
       {error && <p role="alert" className="rounded-lg border border-danger/30 bg-muted p-3 text-sm">{error}</p>}
       <label className="block text-sm font-medium">Temporary password<input required autoComplete="current-password" type="password" value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} className="mt-1.5 w-full rounded-lg border border-border bg-background px-3 py-2.5" /></label>
       <label className="block text-sm font-medium">New password<input required minLength={12} autoComplete="new-password" type="password" value={password} onChange={(event) => setPassword(event.target.value)} className="mt-1.5 w-full rounded-lg border border-border bg-background px-3 py-2.5" /><span className="mt-1 block text-xs text-muted-foreground">Use at least 12 characters.</span></label>

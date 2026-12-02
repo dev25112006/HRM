@@ -9,12 +9,12 @@ import { ProvisioningService } from '../provisioning/provisioning.service';
 import { assertDemoAuthorization, assertStagingTarget, StagingSafetyError } from './staging-safety';
 
 const DEMOS = [
-  { key: 'professional', name: 'Professional Demo Organization', slug: 'people-pilot-professional-demo', planKey: 'professional' as const, seatLimit: 10 as const, accounts: [
+  { key: 'professional', name: 'Professional Demo Organization', slug: 'people-pilot-professional-demo', planKey: 'professional' as const, seatLimit: 15 as const, employeeLimit: 15 as const, accounts: [
     { role: 'org_admin', email: 'professional.admin@peoplepilot.local', firstName: 'Demo Professional', lastName: 'Admin' },
     { role: 'hr_manager', email: 'professional.hr@peoplepilot.local', firstName: 'Demo Professional', lastName: 'HR' },
     { role: 'employee', email: 'professional.employee@peoplepilot.local', firstName: 'Demo Professional', lastName: 'Employee' },
   ] },
-  { key: 'enterprise', name: 'Enterprise Demo Organization', slug: 'people-pilot-enterprise-demo', planKey: 'enterprise' as const, seatLimit: 50 as const, accounts: [
+  { key: 'enterprise', name: 'Enterprise Demo Organization', slug: 'people-pilot-enterprise-demo', planKey: 'enterprise' as const, seatLimit: 60 as const, employeeLimit: 60 as const, accounts: [
     { role: 'org_admin', email: 'enterprise.admin@peoplepilot.local', firstName: 'Demo Enterprise', lastName: 'Admin' },
     { role: 'hr_manager', email: 'enterprise.hr@peoplepilot.local', firstName: 'Demo Enterprise', lastName: 'HR' },
     { role: 'employee', email: 'enterprise.employee@peoplepilot.local', firstName: 'Demo Enterprise', lastName: 'Employee' },
@@ -22,6 +22,7 @@ const DEMOS = [
 ] as const;
 
 const HR_PERMISSIONS = [
+  'reports.view',
   'employees.view', 'employees.create', 'employees.update', 'employees.deactivate', 'attendance.view', 'attendance.manage', 'attendance.report',
   'leave.view', 'leave.request', 'leave.approve', 'leave.manage.balances', 'leave.manage.types', 'recruitment.view.dashboard',
   'recruitment.view.job-openings', 'recruitment.manage.job-openings', 'recruitment.view.candidates', 'recruitment.manage.candidates',
@@ -29,8 +30,9 @@ const HR_PERMISSIONS = [
   'recruitment.view.offers', 'payroll.view', 'payroll.manage.salary', 'payroll.manage.periods', 'payroll.calculate', 'payroll.review',
   'vendors.view', 'vendors.manage', 'documents.self', 'documents.view', 'documents.upload', 'documents.review',
   'documents.requirements.manage', 'documents.sensitive.view',
+  'training.self', 'training.manage', 'helpdesk.self', 'helpdesk.manage', 'helpdesk.internal', 'assets.self', 'assets.manage',
 ] as const;
-const EMPLOYEE_PERMISSIONS = ['employees.view', 'attendance.view', 'attendance.checkin', 'attendance.checkout', 'leave.view', 'leave.request', 'documents.self'] as const;
+const EMPLOYEE_PERMISSIONS = ['employees.view', 'attendance.view', 'attendance.checkin', 'attendance.checkout', 'leave.view', 'leave.request', 'documents.self', 'training.self', 'helpdesk.self', 'assets.self', 'ai.chat'] as const;
 const SEED_MARKER = 'staging.demo-organizations.v1';
 const CREDENTIALS_PATH = resolve(process.cwd(), '..', '..', '.staging-demo-credentials.json');
 
@@ -142,9 +144,9 @@ async function verifyExisting(prisma: PrismaClient, credentials: CredentialFile)
     } });
     if (!organization || organization.name !== demo.name || organization.status !== 'ACTIVE' || organization.memberships.length !== 3) throw new StagingSafetyError('Staging demo marker exists but organization state conflicts; refusing changes.');
     const subscription = organization.tenantSubscription;
-    if (!subscription || subscription.status !== 'TRIAL' || subscription.plan.key !== demo.planKey || subscription.plan.entitlements === null || subscription.price?.billingInterval !== 'MONTHLY' || !subscription.price.isActive || subscription.price.currency !== 'INR' || subscription.price.amountMinor <= 0 || subscription.endsAt !== null || subscription.suspensionReason !== null || subscription.trialEndsAt === null || subscription.trialEndsAt <= new Date() || subscription.startsAt > new Date()) throw new StagingSafetyError('Staging demo marker exists but subscription state conflicts; refusing changes.');
+    if (!subscription || subscription.status !== 'TRIAL' || subscription.plan.key !== demo.planKey || subscription.plan.entitlements === null || subscription.price?.billingInterval !== 'MONTHLY' || subscription.price.currency !== 'INR' || subscription.price.amountMinor <= 0 || subscription.endsAt !== null || subscription.suspensionReason !== null || subscription.trialEndsAt === null || subscription.trialEndsAt <= new Date() || subscription.startsAt > new Date()) throw new StagingSafetyError('Staging demo marker exists but subscription state conflicts; refusing changes.');
     const entitlements = subscription.plan.entitlements as Record<string, unknown>;
-    if (entitlements.maxUsers !== demo.seatLimit || !isDeepStrictEqual(subscription.entitlements, subscription.plan.entitlements)) throw new StagingSafetyError('Staging catalog seat limit differs from the expected demo limit.');
+    if (entitlements.maxUsers !== demo.seatLimit || entitlements.maxEmployees !== demo.employeeLimit || !isDeepStrictEqual(subscription.entitlements, subscription.plan.entitlements)) throw new StagingSafetyError('Staging catalog user or employee limit differs from the expected demo configuration.');
     for (const account of demo.accounts) {
       const credential = credentialFor(credentials, account.email);
       const user = organization.memberships.find(({ user: member }) => member.email === account.email)?.user;

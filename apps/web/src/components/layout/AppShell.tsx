@@ -24,6 +24,7 @@ import {
 import type { AuthUser } from '@/lib/auth';
 import { DashboardSubscriptionBar } from '@/components/dashboard/DashboardSubscriptionBar';
 import { apiFetch } from '@/lib/http';
+import { EnterpriseEmployeeChatbot } from '@/components/employee/EnterpriseEmployeeChatbot';
 
 export type { AuthUser };
 
@@ -48,6 +49,7 @@ function isPublicRoute(pathname: string): boolean {
     '/book-demo',
     '/terms',
     '/privacy',
+    '/careers',
   ];
 
   if (publicRoutes.includes(pathname)) {
@@ -56,6 +58,7 @@ function isPublicRoute(pathname: string): boolean {
 
   const publicPrefixes = [
     '/accept-invitation',
+    '/jobs',
   ];
 
   return publicPrefixes.some(
@@ -80,22 +83,33 @@ export function AppShell({
 
   const isPlatformRoute = pathname.startsWith('/platform');
   const isPublic = isPublicRoute(pathname);
-  const requiredPermission = (() => {
+  const requiredPermissions = (() => {
     if (pathname === '/employees' || pathname.startsWith('/employees/')) {
-      if (pathname === '/employees/new') return 'employees.create';
-      if (/^\/employees\/[^/]+\/edit$/.test(pathname)) return 'employees.update';
-      return 'employees.view';
+      if (pathname === '/employees/new') return ['employees.create'];
+      if (/^\/employees\/[^/]+\/edit$/.test(pathname)) return ['employees.update'];
+      return ['employees.view'];
     }
-    if (pathname === '/recruitment' || pathname.startsWith('/recruitment/')) return 'recruitment.view.dashboard';
-    if (pathname === '/vendors' || pathname.startsWith('/vendors/')) return 'vendors.view';
+    if (pathname === '/recruitment' || pathname.startsWith('/recruitment/')) return ['recruitment.view.dashboard'];
+    if (pathname === '/vendors' || pathname.startsWith('/vendors/')) return ['vendors.view'];
+    if (pathname.startsWith('/training')) return ['training.self', 'training.manage'];
+    if (pathname.startsWith('/helpdesk')) return ['helpdesk.self', 'helpdesk.manage'];
+    if (pathname.startsWith('/assets')) return ['assets.self', 'assets.manage'];
+    if (pathname.startsWith('/ai/chat')) return ['ai.chat'];
     return null;
   })();
   const requiredModule = pathname.startsWith('/vendors') ? 'vendors'
     : pathname.startsWith('/documents') ? 'documents'
-      : pathname.startsWith('/ai-assistant') ? 'ai-reporting'
-        : pathname === '/reports' ? 'reports'
-          : null;
-  const routeDenied = Boolean(user && ((requiredPermission && user.role !== 'org_admin' && !user.permissions.includes(requiredPermission)) || (requiredModule && user.planModules != null && !user.planModules.includes(requiredModule))));
+      : pathname.startsWith('/ai/chat') || pathname.startsWith('/ai-assistant') ? 'ai-reporting'
+        : pathname.startsWith('/training') ? 'training-development'
+          : pathname.startsWith('/helpdesk') ? 'employee-helpdesk'
+            : pathname.startsWith('/assets') ? 'asset-management'
+              : pathname === '/reports' ? 'reports'
+                : null;
+  const accountAccessDenied = pathname.startsWith('/settings/account-access') && user?.role !== 'org_admin' && user?.role !== 'hr_manager';
+  const planDenied = Boolean(user && requiredModule && user.planModules != null && !user.planModules.includes(requiredModule));
+  const reportsDenied = pathname === '/reports' && user && user.role !== 'employee' && user.role !== 'org_admin'
+    && !(user.role === 'platform_admin' ? user.permissions.includes('platform.tenants.view') : user.permissions.includes('reports.view'));
+  const routeDenied = Boolean(user && (accountAccessDenied || reportsDenied || (requiredPermissions && !requiredPermissions.some((permission) => user.permissions.includes(permission))) || (requiredModule && user.planModules != null && !user.planModules.includes(requiredModule))));
 
   // Restore sidebar preference.
   useEffect(() => {
@@ -253,8 +267,9 @@ export function AppShell({
             <div className="w-full min-w-0">
               {routeDenied ? (
                 <section className="rounded-xl border border-border bg-card p-6" role="alert">
-                  <h1 className="text-xl font-semibold">Access denied</h1>
-                  <p className="mt-2 text-sm text-muted-foreground">Your organization role does not have permission to open this module.</p>
+                  <h1 className="text-xl font-semibold">{planDenied ? 'Enterprise feature' : 'Access denied'}</h1>
+                  <p className="mt-2 text-sm text-muted-foreground">{planDenied ? 'This feature is not included in your current plan. Upgrade to Enterprise to unlock it.' : 'Your organization role does not have permission to open this module.'}</p>
+                  {planDenied && user && (user.role === 'org_admin' || user.permissions.includes('subscriptions.billing.manage')) && <button type="button" onClick={() => router.push('/subscription')} className="mt-4 rounded-lg bg-blue-700 px-4 py-2 text-sm font-semibold text-white">Upgrade plan</button>}
                 </section>
               ) : children}
             </div>
@@ -263,6 +278,7 @@ export function AppShell({
       </div>
 
       <CommandPalette />
+      {user && ['employee', 'hr_manager', 'org_admin'].includes(user.role ?? '') && user.planModules?.includes('ai-reporting') && <EnterpriseEmployeeChatbot />}
     </div>
   );
 }

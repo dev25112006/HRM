@@ -49,6 +49,9 @@ export class ReportsService {
   async overview(actor: Actor, query: ReportQueryDto) {
     const ctx = await this.context(actor);
     if (ctx.roleKey === 'employee') throw new ForbiddenException('Use personal reports');
+    if (ctx.roleKey !== 'org_admin' && !ctx.permissions.includes('reports.view')) {
+      throw new ForbiddenException('Missing reports.view permission');
+    }
     const available = Object.entries(PERMISSION).filter(([, permission]) => ctx.roleKey === 'org_admin' || ctx.permissions.includes(permission)).map(([section]) => section);
     const results = await Promise.all(available.map(async (section) => [section, await this.section(actor, section, query)] as const));
     return { scope: 'organization', organizationId: ctx.organizationId, range: this.range(query), sections: Object.fromEntries(results) };

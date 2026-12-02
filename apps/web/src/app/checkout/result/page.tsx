@@ -2,6 +2,7 @@
 
 import Link from 'next/link';
 import { useCallback, useEffect, useState } from 'react';
+import { BrandLogo } from '@/components/branding/BrandLogo';
 
 type PaymentStatus = { paymentId: string; provider: string; amountMinor: number; currency: string; paymentStatus: string; orderStatus: string; organizationName: string; planName: string | null; verifiedAt: string | null; subscriptionPayment?: boolean; subscriptionAction?: string | null };
 const API = (process.env.NEXT_PUBLIC_API_BASE_URL ?? 'http://localhost:4000').replace(/\/$/, '');
@@ -40,7 +41,7 @@ export default function CheckoutResultPage() {
   const succeeded = status?.paymentStatus === 'SUCCEEDED' && Boolean(status.verifiedAt);
   const failed = status?.paymentStatus === 'FAILED' || status?.paymentStatus === 'CANCELLED';
 
-  return <main className="flex min-h-screen items-center justify-center bg-slate-50 p-5 text-slate-900"><section className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-7 shadow-xl shadow-slate-200/70">
+  return <main className="flex min-h-screen items-center justify-center bg-slate-50 p-5 text-slate-900"><section className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-7 shadow-xl shadow-slate-200/70"><div className="-mx-7 -mt-7 mb-6 rounded-t-2xl bg-sidebar px-7 py-4"><BrandLogo className="h-11 w-44" /></div>
     <span className={`inline-flex rounded-full px-3 py-1 text-xs font-semibold ${succeeded ? 'bg-emerald-100 text-emerald-800' : failed ? 'bg-rose-100 text-rose-800' : 'bg-amber-100 text-amber-800'}`}>{loading ? 'CHECKING' : succeeded ? 'VERIFIED' : failed ? 'NOT COMPLETED' : 'PENDING'}</span>
     <h1 className="mt-4 text-2xl font-bold">{loading ? 'Checking your payment' : succeeded ? 'Payment verified' : failed ? 'Payment not completed' : 'Payment verification pending'}</h1>
     <p className="mt-2 text-sm text-slate-600">{succeeded ? status?.subscriptionPayment ? `The provider verified this ${status.subscriptionAction?.toLowerCase() ?? 'subscription'} payment. Your subscription has been updated.` : 'The provider verified this transaction. Your workspace provisioning will continue.' : failed ? 'Payment was not verified as successful. No subscription was activated or changed.' : 'We are waiting for provider verification. This page refreshes the status automatically.'}</p>

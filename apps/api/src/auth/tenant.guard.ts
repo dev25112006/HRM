@@ -16,13 +16,19 @@ export class TenantGuard implements CanActivate {
     const request = context.switchToHttp().getRequest();
     const path: string = request?.path ?? '';
     if (path.startsWith('/platform')) return true;
+    const user = request?.user as { orgId?: string | null; role?: string | null } | undefined;
+    // Commerce's platform administration endpoints live under /api/v1/admin
+    // rather than /platform. Let platform identities reach their endpoint
+    // PlatformGuard, which verifies the persisted platform role and grants.
+    if (path.startsWith('/api/v1/admin/')) {
+      return user?.orgId === null && user.role === 'platform_admin';
+    }
     // Platform reports are separately protected by PlatformGuard and require a platform permission.
     if (path === '/reports/platform') return true;
     if (path.startsWith('/auth') || path === '/' || path.startsWith('/health')) {
       return true;
     }
 
-    const user = request?.user as { orgId?: string | null } | undefined;
     if ((path.startsWith('/subscriptions') || path.startsWith('/plans')) && user?.orgId === null) return true;
     return !!user?.orgId;
   }

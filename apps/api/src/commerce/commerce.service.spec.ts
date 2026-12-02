@@ -14,7 +14,7 @@ describe('CommerceService payment webhook', () => {
   beforeEach(() => {
     process.env.PAYMENT_WEBHOOK_SECRET = secret;
     process.env.ORDER_ACCESS_SECRET = secret;
-    prisma = { commercePayment: { findUnique: jest.fn() }, commerceOrder: { findUnique: jest.fn() }, subscriptionPlan: { findFirst: jest.fn() }, user: { findUnique: jest.fn() }, commerceCustomer: { upsert: jest.fn() }, $transaction: jest.fn() };
+    prisma = { commercePayment: { findUnique: jest.fn() }, commerceOrder: { findUnique: jest.fn() }, commerceOutbox: { findUnique: jest.fn(), update: jest.fn() }, subscriptionPlan: { findFirst: jest.fn() }, user: { findUnique: jest.fn() }, commerceCustomer: { upsert: jest.fn() }, $transaction: jest.fn(), $queryRaw: jest.fn().mockResolvedValue([]) };
     service = new CommerceService(prisma, {} as never);
   });
 
@@ -34,7 +34,7 @@ describe('CommerceService payment webhook', () => {
   const event = { eventId: 'evt-1', paymentId: 'sandbox-pay-1', orderId: 'order-1', status: 'SUCCEEDED', amountMinor: 12500, currency: 'INR' };
 
   describe('subscription checkout authorization', () => {
-    const input = { planKey: 'professional', priceId: 'price-1', action: 'SUBSCRIBE' as const };
+    const input = { planKey: 'professional', priceId: 'price-1', interval: 'MONTHLY' as const, action: 'SUBSCRIBE' as const };
 
     it.each(['hr_manager', 'employee'])(
       'rejects %s even if the token contains the billing permission',
@@ -64,9 +64,29 @@ describe('CommerceService payment webhook', () => {
         'idempotency-key-1',
       )).rejects.toBeInstanceOf(ForbiddenException);
     });
+
+    it('rejects a price ID whose billing interval differs from the selected interval', async () => {
+      const keys = ['PAYMENT_PROVIDER_MODE', 'PAYU_ENV', 'PAYU_MERCHANT_KEY', 'PAYU_MERCHANT_SALT', 'PAYU_SUCCESS_URL', 'PAYU_FAILURE_URL'];
+      const previous = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+      Object.assign(process.env, { PAYMENT_PROVIDER_MODE: 'payu', PAYU_ENV: 'test', PAYU_MERCHANT_KEY: 'merchant-test', PAYU_MERCHANT_SALT: 'merchant-salt', PAYU_SUCCESS_URL: 'https://app.example.test/return', PAYU_FAILURE_URL: 'https://app.example.test/failure' });
+      prisma.organization = { findFirst: jest.fn().mockResolvedValue({ id: 'org-1', status: 'ACTIVE' }) };
+      prisma.tenantSubscription = { findUnique: jest.fn().mockResolvedValue(null) };
+      prisma.user.findUnique.mockResolvedValue({ firstName: 'Admin', lastName: 'User', email: 'admin@example.test' });
+      prisma.subscriptionPlan.findFirst.mockResolvedValue({ id: 'plan-1', key: 'professional', name: 'Professional', tierRank: 1, entitlements: {}, product: { id: 'product-1', slug: 'hrm' } });
+      prisma.planPrice = { findFirst: jest.fn().mockResolvedValue({ id: 'price-1', amountMinor: 2966600, currency: 'INR', billingInterval: 'YEARLY' }) };
+      try {
+        await expect(service.createSubscriptionCheckoutSession(
+          { sub: 'user-1', email: 'admin@example.test', orgId: 'org-1', role: 'org_admin', permissions: ['subscriptions.billing.manage'] },
+          input,
+          'interval-validation-01',
+        )).rejects.toThrow('SELECTED_PRICE_INTERVAL_MISMATCH');
+      } finally {
+        keys.forEach((key) => previous[key] === undefined ? delete process.env[key] : process.env[key] = previous[key]);
+      }
+    });
   });
 
-  describe('monthly plan price versions', () => {
+  describe('monthly and yearly plan price versions', () => {
     const validInput = { amountMinor: 149900, currency: 'INR', interval: 'MONTHLY' as const };
     const transaction = () => ({
       subscriptionPlan: { findUnique: jest.fn().mockResolvedValue({ id: 'plan-1', key: 'professional', product: { slug: 'hrm' } }) },
@@ -82,14 +102,41 @@ describe('CommerceService payment webhook', () => {
       expect(tx.planPrice.create).toHaveBeenCalledWith({ data: { planId: 'plan-1', amountMinor: 149900, currency: 'INR', billingInterval: 'MONTHLY', version: 4 } });
     });
 
+    it('activates a plan only after confirming an active monthly INR price and valid entitlements', async () => {
+      const entitlements = { maxUsers: 100, perUserMonthlyFeeMinor: 0, modules: ['dashboard', 'employees'] };
+      prisma.subscriptionPlan = {
+        findUnique: jest.fn().mockResolvedValue({
+          id: 'plan-1', key: 'professional', name: 'Professional', description: null,
+          tierRank: 1, isActive: false, entitlements, product: { slug: 'hrm' },
+        }),
+        update: jest.fn().mockResolvedValue({
+          id: 'plan-1', key: 'professional', name: 'Professional', description: null,
+          tierRank: 1, isActive: true, entitlements,
+        }),
+      };
+      prisma.planPrice = { count: jest.fn().mockResolvedValue(1) };
+      prisma.auditLog = { create: jest.fn().mockResolvedValue({}) };
+
+      await expect(service.updatePlan('plan-1', { isActive: true }, 'platform-admin')).resolves.toMatchObject({ isActive: true });
+      expect(prisma.planPrice.count).toHaveBeenCalledWith({ where: { planId: 'plan-1', isActive: true, amountMinor: { gt: 0 }, currency: 'INR', billingInterval: 'MONTHLY' } });
+      expect(prisma.subscriptionPlan.update).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 'plan-1' }, data: expect.objectContaining({ isActive: true }) }));
+    });
+
     it.each([
       [{ ...validInput, amountMinor: 0 }],
       [{ ...validInput, amountMinor: 1.5 }],
       [{ ...validInput, currency: 'USD' }],
-      [{ ...validInput, interval: 'YEARLY' as const }],
-    ])('rejects an invalid monthly plan price before starting a database transaction', async (input) => {
+    ])('rejects an invalid plan price before starting a database transaction', async (input) => {
       await expect(service.createPrice('plan-1', input, 'platform-admin')).rejects.toBeInstanceOf(BadRequestException);
       expect(prisma.$transaction).not.toHaveBeenCalled();
+    });
+
+    it('creates an immutable yearly INR price version', async () => {
+      const tx = transaction();
+      tx.planPrice.create.mockResolvedValue({ id: 'yearly-price', planId: 'plan-1', amountMinor: 2966600, currency: 'INR', billingInterval: 'YEARLY', version: 4 });
+      prisma.$transaction.mockImplementation((callback: (arg: typeof tx) => unknown) => callback(tx));
+      await expect(service.createPrice('plan-1', { amountMinor: 2966600, currency: 'INR', interval: 'YEARLY' }, 'platform-admin')).resolves.toMatchObject({ billingInterval: 'YEARLY', amountMinor: 2966600 });
+      expect(tx.planPrice.updateMany).toHaveBeenCalledWith({ where: { planId: 'plan-1', currency: 'INR', billingInterval: 'YEARLY', isActive: true }, data: { isActive: false } });
     });
 
     it('returns a conflict if a concurrent request collides with the next unique price version', async () => {
@@ -244,10 +291,10 @@ describe('CommerceService payment webhook', () => {
   it('backs off and logs a missing outbox table once until recovery', async () => {
     const errorLog = jest.spyOn((service as any).logger, 'error').mockImplementation(() => undefined);
     const recoveryLog = jest.spyOn((service as any).logger, 'log').mockImplementation(() => undefined);
-    prisma.$transaction
+    prisma.$queryRaw
       .mockRejectedValueOnce(new Prisma.PrismaClientKnownRequestError('missing table', { code: 'P2021', clientVersion: '6.19.3' }))
       .mockRejectedValueOnce(new Prisma.PrismaClientKnownRequestError('missing table', { code: 'P2021', clientVersion: '6.19.3' }))
-      .mockResolvedValueOnce(null);
+      .mockResolvedValueOnce([]);
 
     await service.processOutbox();
     expect((service as any).consecutivePollFailures).toBe(1);
@@ -264,9 +311,9 @@ describe('CommerceService payment webhook', () => {
     const errorLog = jest.spyOn((service as any).logger, 'error').mockImplementation(() => undefined);
     const recoveryLog = jest.spyOn((service as any).logger, 'log').mockImplementation(() => undefined);
     const unsafeDiagnostic = 'postgresql://demo-user:demo-password@db.example.test:5432/demo?token=fake-token account owner@example.test';
-    prisma.$transaction
+    prisma.$queryRaw
       .mockRejectedValueOnce(new Prisma.PrismaClientKnownRequestError(unsafeDiagnostic, { code: 'P1001', clientVersion: '6.19.3' }))
-      .mockResolvedValueOnce(null);
+      .mockResolvedValueOnce([]);
 
     await service.processOutbox();
     expect((service as any).consecutivePollFailures).toBe(1);
@@ -274,7 +321,7 @@ describe('CommerceService payment webhook', () => {
     expect(diagnostic).toMatchObject({
       event: 'commerce.outbox.poll.failed',
       reason: 'database_poll_failed',
-      stage: 'transaction_start',
+      stage: 'query_claim',
       errorName: 'PrismaClientKnownRequestError',
       errorCode: 'P1001',
       message: 'Database server was unreachable.',
@@ -287,14 +334,74 @@ describe('CommerceService payment webhook', () => {
     await service.processOutbox();
     expect(recoveryLog).toHaveBeenCalledWith(JSON.stringify({ event: 'commerce.outbox.poll.recovered' }));
     expect((service as any).consecutivePollFailures).toBe(0);
-    expect(prisma.$transaction).toHaveBeenCalledTimes(2);
+    expect(prisma.$queryRaw).toHaveBeenCalledTimes(2);
     await service.onModuleDestroy();
   });
 
-  it('identifies the query/claim stage for a failure inside the polling transaction', async () => {
+  it('classifies P2028 when an interactive transaction cannot start before maxWait', async () => {
     const errorLog = jest.spyOn((service as any).logger, 'error').mockImplementation(() => undefined);
-    const tx = { commerceOutbox: { findFirst: jest.fn().mockRejectedValue(new Error('unsafe user supplied diagnostic')) } };
-    prisma.$transaction.mockImplementationOnce((operation: (value: typeof tx) => unknown) => operation(tx));
+    prisma.$queryRaw.mockRejectedValueOnce(new Prisma.PrismaClientKnownRequestError(
+      'Transaction API error: Unable to start a transaction in the given time.',
+      { code: 'P2028', clientVersion: '6.19.3' },
+    ));
+
+    await service.processOutbox();
+
+    const diagnostic = JSON.parse(errorLog.mock.calls[0][0] as string);
+    expect(diagnostic).toMatchObject({
+      errorCode: 'P2028',
+      message: 'Interactive transaction could not start before maxWait.',
+      stage: 'query_claim',
+    });
+    expect(JSON.stringify(diagnostic)).not.toContain('given time');
+    await service.onModuleDestroy();
+  });
+
+  it('classifies P2028 when Prisma metadata identifies an already closed or expired transaction', async () => {
+    const errorLog = jest.spyOn((service as any).logger, 'error').mockImplementation(() => undefined);
+    const privateDetail = 'expired transaction for user owner@example.test at postgresql://db-user:db-password@db.example.test';
+    prisma.$queryRaw.mockRejectedValueOnce(new Prisma.PrismaClientKnownRequestError(
+      'Transaction API error',
+      { code: 'P2028', clientVersion: '6.19.3', meta: { cause: `Transaction already closed: ${privateDetail}` } },
+    ));
+
+    await service.processOutbox();
+
+    const diagnostic = JSON.parse(errorLog.mock.calls[0][0] as string);
+    expect(diagnostic).toMatchObject({
+      errorCode: 'P2028',
+      message: 'Interactive transaction was already closed or expired.',
+    });
+    for (const value of ['owner@example.test', 'db-password', 'postgresql://', privateDetail]) {
+      expect(JSON.stringify(diagnostic)).not.toContain(value);
+    }
+    await service.onModuleDestroy();
+  });
+
+  it('uses a safe fallback for unknown P2028 transaction lifecycle failures', async () => {
+    const errorLog = jest.spyOn((service as any).logger, 'error').mockImplementation(() => undefined);
+    const privateDetail = 'unexpected transaction error at postgresql://db-user:db-password@db.example.test owner@example.test';
+    prisma.$queryRaw.mockRejectedValueOnce(new Prisma.PrismaClientKnownRequestError(
+      privateDetail,
+      { code: 'P2028', clientVersion: '6.19.3', meta: { rawQuery: privateDetail, secret: 'fake-token' } },
+    ));
+
+    await service.processOutbox();
+
+    const diagnostic = JSON.parse(errorLog.mock.calls[0][0] as string);
+    expect(diagnostic).toMatchObject({
+      errorCode: 'P2028',
+      message: 'Other or unrecognized transaction lifecycle failure.',
+    });
+    for (const value of ['owner@example.test', 'db-password', 'postgresql://', 'fake-token', privateDetail]) {
+      expect(JSON.stringify(diagnostic)).not.toContain(value);
+    }
+    await service.onModuleDestroy();
+  });
+
+  it('identifies the query/claim stage for a failure in the atomic polling statement', async () => {
+    const errorLog = jest.spyOn((service as any).logger, 'error').mockImplementation(() => undefined);
+    prisma.$queryRaw.mockRejectedValueOnce(new Error('unsafe user supplied diagnostic'));
 
     await service.processOutbox();
 
@@ -304,17 +411,30 @@ describe('CommerceService payment webhook', () => {
     await service.onModuleDestroy();
   });
 
-  it('does not start an overlapping poll while the current database transaction is pending', async () => {
-    let resolveTransaction!: (result: null) => void;
-    prisma.$transaction.mockImplementationOnce(() => new Promise<null>((resolve) => { resolveTransaction = resolve; }));
+  it('does not start an overlapping poll while the atomic database claim is pending', async () => {
+    let resolveClaim!: (result: Array<{ id: string }>) => void;
+    prisma.$queryRaw.mockImplementationOnce(() => new Promise<Array<{ id: string }>>((resolve) => { resolveClaim = resolve; }));
 
     const firstPoll = service.processOutbox();
     await Promise.resolve();
     await service.processOutbox();
-    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+    expect(prisma.$queryRaw).toHaveBeenCalledTimes(1);
 
-    resolveTransaction(null);
+    resolveClaim([]);
     await firstPoll;
+    await service.onModuleDestroy();
+  });
+
+  it('claims one job with a single atomic row-locking statement and no interactive transaction', async () => {
+    await service.processOutbox();
+
+    const statement = prisma.$queryRaw.mock.calls[0][0] as Prisma.Sql;
+    expect(statement.sql).toContain('WITH candidate AS MATERIALIZED');
+    expect(statement.sql).toContain('FOR UPDATE SKIP LOCKED');
+    expect(statement.sql).toContain('UPDATE "CommerceOutbox"');
+    expect(statement.sql).toContain('"attempts" = outbox."attempts" + 1');
+    expect(prisma.$queryRaw).toHaveBeenCalledTimes(1);
+    expect(prisma.$transaction).not.toHaveBeenCalled();
     await service.onModuleDestroy();
   });
 
@@ -328,16 +448,10 @@ describe('CommerceService payment webhook', () => {
         planSnapshot: { entitlements: {} }, plan: { key: 'starter' },
       },
     };
-    const tx = {
-      commerceOutbox: {
-        findFirst: jest.fn().mockResolvedValue({ id: job.id, status: OutboxStatus.PENDING, lockedAt: null }),
-        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
-        findUnique: jest.fn().mockResolvedValue(job),
-      },
-    };
-    prisma.commerceOutbox = { update: jest.fn().mockResolvedValue({}) };
+    prisma.$queryRaw.mockResolvedValueOnce([{ id: job.id }]);
+    prisma.commerceOutbox.findUnique.mockResolvedValue(job);
     prisma.commerceOrder.updateMany = jest.fn().mockResolvedValue({ count: 1 });
-    prisma.$transaction.mockImplementation((operation: any) => typeof operation === 'function' ? operation(tx) : Promise.resolve(operation));
+    prisma.$transaction.mockImplementation((operations: any[]) => Promise.all(operations));
     (service as any).provisioning = { provision: jest.fn().mockRejectedValue(new Error('TRANSIENT_PROVISIONING_ERROR')) };
 
     await service.processOutbox();
@@ -361,17 +475,11 @@ describe('CommerceService payment webhook', () => {
         planSnapshot: { entitlements: {} }, plan: { key: 'starter' },
       },
     };
-    const tx = {
-      commerceOutbox: {
-        findFirst: jest.fn().mockResolvedValue({ id: job.id, status: OutboxStatus.PENDING, lockedAt: null }),
-        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
-        findUnique: jest.fn().mockResolvedValue(job),
-      },
-    };
+    prisma.$queryRaw.mockResolvedValueOnce([{ id: job.id }]);
+    prisma.commerceOutbox.findUnique.mockResolvedValue(job);
     prisma.commerceOrder.updateMany = jest.fn().mockResolvedValue({ count: 1 });
     prisma.commerceOrder.update = jest.fn().mockResolvedValue({});
-    prisma.commerceOutbox = { update: jest.fn().mockResolvedValue({}) };
-    prisma.$transaction.mockImplementation((operation: any) => typeof operation === 'function' ? operation(tx) : Promise.resolve(operation));
+    prisma.$transaction.mockImplementation((operations: any[]) => Promise.all(operations));
     const provision = jest.fn().mockResolvedValue({ activationToken: null });
     (service as any).provisioning = { provision };
     jest.spyOn(service as any, 'sendOnboardingEmails').mockResolvedValue(undefined);
@@ -389,7 +497,7 @@ describe('CommerceService payment webhook', () => {
 
   it('calculates a new order from persisted price and snapshots that price', async () => {
     prisma.commerceOrder.findUnique.mockResolvedValue(null);
-    prisma.subscriptionPlan.findFirst.mockResolvedValue({ id: 'plan-1', key: 'professional', name: 'Professional', entitlements: { maxUsers: 10, perUserMonthlyFeeMinor: 4500 }, product: { id: 'product-1', slug: 'hrm' }, prices: [{ id: 'price-1', amountMinor: 139900, currency: 'INR', billingInterval: 'MONTHLY' }] });
+    prisma.subscriptionPlan.findFirst.mockResolvedValue({ id: 'plan-1', key: 'professional', name: 'Professional', entitlements: { maxUsers: 15, maxEmployees: 15, perUserMonthlyFeeMinor: 4900 }, product: { id: 'product-1', slug: 'hrm' }, prices: [{ id: 'price-1', amountMinor: 269900, currency: 'INR', billingInterval: 'MONTHLY' }] });
     prisma.user.findUnique.mockResolvedValue(null);
     prisma.commerceCustomer.upsert.mockResolvedValue({ id: 'customer-1' });
     const tx = {
@@ -398,15 +506,17 @@ describe('CommerceService payment webhook', () => {
     };
     prisma.$transaction.mockImplementation((fn: (value: unknown) => unknown) => fn(tx));
     const result = await service.createOrder({ productSlug: 'hrm', planKey: 'professional', interval: 'MONTHLY', currency: 'INR', organizationName: 'Acme', organizationSlug: 'acme', ownerName: 'Owner', ownerEmail: 'owner@example.com' }, 'checkout-key-0001');
-    expect(result.amountMinor).toBe(144400);
-    expect(tx.commerceOrder.create.mock.calls[0][0].data.planSnapshot).toMatchObject({ amountMinor: 144400, flatMonthlyFeeMinor: 139900, perUserMonthlyFeeMinor: 4500, billableUsers: 1, currency: 'INR', entitlements: { maxUsers: 10, perUserMonthlyFeeMinor: 4500 } });
-    expect(tx.commerceOrderItem.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ unitAmountMinor: 144400, totalAmountMinor: 144400 }) }));
+    expect(result.amountMinor).toBe(274800);
+    expect(tx.commerceOrder.create.mock.calls[0][0].data.planSnapshot).toMatchObject({ amountMinor: 274800, flatPriceMinor: 269900, perUserMonthlyFeeMinor: 4900, billableUsers: 1, currency: 'INR', entitlements: { maxUsers: 15, maxEmployees: 15, perUserMonthlyFeeMinor: 4900 } });
+    expect(tx.commerceOrderItem.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ unitAmountMinor: 274800, totalAmountMinor: 274800 }) }));
   });
 
   it.each([
-    ['professional', 139900, 4500, 10, 10, 184900],
-    ['enterprise', 279900, 5900, 50, 50, 574900],
-  ])('uses backend registered-user count for %s subscription checkout', async (planKey, flat, perUser, limit, users, expected) => {
+    ['professional', 'MONTHLY', 269900, 4900, 15, 15, 343400],
+    ['enterprise', 'MONTHLY', 599900, 5900, 60, 60, 953900],
+    ['professional', 'YEARLY', 2966600, 4900, 15, 15, 3848600],
+    ['enterprise', 'YEARLY', 6599900, 5900, 60, 60, 10847900],
+  ])('uses backend registered-user count for %s %s subscription checkout', async (planKey, interval, flat, perUser, limit, users, expected) => {
     const envKeys = ['PAYMENT_PROVIDER_MODE', 'PAYU_ENV', 'PAYU_MERCHANT_KEY', 'PAYU_MERCHANT_SALT', 'PAYU_SUCCESS_URL', 'PAYU_FAILURE_URL'];
     const previous = Object.fromEntries(envKeys.map((key) => [key, process.env[key]]));
     Object.assign(process.env, { PAYMENT_PROVIDER_MODE: 'payu', PAYU_ENV: 'test', PAYU_MERCHANT_KEY: 'merchant-test', PAYU_MERCHANT_SALT: 'merchant-salt', PAYU_SUCCESS_URL: 'https://app.example.test/return', PAYU_FAILURE_URL: 'https://app.example.test/failure' });
@@ -414,8 +524,8 @@ describe('CommerceService payment webhook', () => {
       prisma.organization = { findFirst: jest.fn().mockResolvedValue({ id: 'org-1', name: 'Acme', slug: 'acme', status: 'ACTIVE' }) };
       prisma.tenantSubscription = { findUnique: jest.fn().mockResolvedValue(null) };
       prisma.organizationMembership = { count: jest.fn().mockResolvedValue(users) };
-      prisma.planPrice = { findFirst: jest.fn().mockResolvedValue({ id: 'price-1', planId: 'plan-1', amountMinor: flat, currency: 'INR', billingInterval: 'MONTHLY' }) };
-      prisma.subscriptionPlan.findFirst.mockResolvedValue({ id: 'plan-1', key: planKey, name: planKey, tierRank: planKey === 'professional' ? 1 : 2, entitlements: { maxUsers: limit, perUserMonthlyFeeMinor: perUser }, product: { id: 'product-1', slug: 'hrm' } });
+      prisma.planPrice = { findFirst: jest.fn().mockResolvedValue({ id: 'price-1', planId: 'plan-1', amountMinor: flat, currency: 'INR', billingInterval: interval }) };
+      prisma.subscriptionPlan.findFirst.mockResolvedValue({ id: 'plan-1', key: planKey, name: planKey, tierRank: planKey === 'professional' ? 1 : 2, entitlements: { maxUsers: limit, maxEmployees: planKey === 'professional' ? 15 : 60, perUserMonthlyFeeMinor: perUser }, product: { id: 'product-1', slug: 'hrm' } });
       prisma.user.findUnique.mockResolvedValue({ firstName: 'A', lastName: 'Admin', email: 'admin@example.test' });
       prisma.commerceCustomer = { upsert: jest.fn().mockResolvedValue({ id: 'customer-1' }) };
       prisma.commerceOrder.findUnique.mockResolvedValue(null);
@@ -424,11 +534,11 @@ describe('CommerceService payment webhook', () => {
       jest.spyOn(service, 'createPaymentSession').mockResolvedValue({ provider: 'payu', paymentId: 'pay-1' } as any);
       const result = await service.createSubscriptionCheckoutSession(
         { sub: 'admin-1', email: 'admin@example.test', orgId: 'org-1', role: 'org_admin', permissions: ['subscriptions.billing.manage'] },
-        { planKey, priceId: 'price-1', action: 'SUBSCRIBE' }, 'seat-count-checkout-01',
+        { planKey, priceId: 'price-1', interval, action: 'SUBSCRIBE' }, 'seat-count-checkout-01',
       );
       expect(prisma.organizationMembership.count).toHaveBeenCalledWith({ where: { organizationId: 'org-1', user: { deletedAt: null, platformRoleId: null } } });
       expect(tx.commerceOrder.create.mock.calls[0][0].data.amountMinor).toBe(expected);
-      expect(tx.commerceOrder.create.mock.calls[0][0].data.planSnapshot).toMatchObject({ amountMinor: expected, billableUsers: users, perUserMonthlyFeeMinor: perUser });
+      expect(tx.commerceOrder.create.mock.calls[0][0].data.planSnapshot).toMatchObject({ amountMinor: expected, billableUsers: users, perUserMonthlyFeeMinor: perUser, billingInterval: interval, catalogAmountMinor: flat });
       expect(result.action).toBe('SUBSCRIBE');
     } finally {
       envKeys.forEach((key) => previous[key] === undefined ? delete process.env[key] : process.env[key] = previous[key]);
@@ -436,13 +546,13 @@ describe('CommerceService payment webhook', () => {
   });
 
   it('rejects employee subscription checkout before reading organization data', async () => {
-    await expect(service.createSubscriptionCheckoutSession({ sub: 'user-1', email: 'e@example.com', orgId: 'org-1', role: 'employee', permissions: ['subscriptions.billing.manage'] }, { planKey: 'starter', priceId: 'price-1', action: 'SUBSCRIBE' }, 'request-key-123')).rejects.toThrow(ForbiddenException);
+    await expect(service.createSubscriptionCheckoutSession({ sub: 'user-1', email: 'e@example.com', orgId: 'org-1', role: 'employee', permissions: ['subscriptions.billing.manage'] }, { planKey: 'starter', priceId: 'price-1', interval: 'MONTHLY', action: 'SUBSCRIBE' }, 'request-key-123')).rejects.toThrow(ForbiddenException);
     expect(prisma.organization).toBeUndefined();
   });
 
   it('refuses subscription checkout when only sandbox payments are configured', async () => {
     process.env.PAYMENT_PROVIDER_MODE = 'sandbox';
-    await expect(service.createSubscriptionCheckoutSession({ sub: 'user-1', email: 'admin@example.com', orgId: 'org-1', role: 'org_admin', permissions: ['subscriptions.billing.manage'] }, { planKey: 'starter', priceId: 'price-1', action: 'SUBSCRIBE' }, 'request-key-123')).rejects.toThrow('PAYU_SUBSCRIPTION_BILLING_NOT_CONFIGURED');
+    await expect(service.createSubscriptionCheckoutSession({ sub: 'user-1', email: 'admin@example.com', orgId: 'org-1', role: 'org_admin', permissions: ['subscriptions.billing.manage'] }, { planKey: 'starter', priceId: 'price-1', interval: 'MONTHLY', action: 'SUBSCRIBE' }, 'request-key-123')).rejects.toThrow('PAYU_SUBSCRIPTION_BILLING_NOT_CONFIGURED');
     expect(prisma.organization).toBeUndefined();
   });
 
@@ -462,7 +572,7 @@ describe('CommerceService payment webhook', () => {
       subscriptionPlan: { findUnique: jest.fn().mockResolvedValue({ id: 'professional-id', tierRank: 1, entitlements: { maxUsers: 20, perUserMonthlyFeeMinor: 100 } }) },
       tenantSubscription: { findUnique: jest.fn().mockResolvedValue(current), update: jest.fn(async ({ data }: any) => ({ ...current, ...data })) },
       tenantSubscriptionEvent: { findFirst: jest.fn().mockResolvedValue(event), create: jest.fn() },
-      organizationMembership: { count: jest.fn().mockResolvedValue(users) },
+      organizationMembership: { count: jest.fn().mockImplementation((args: any) => Promise.resolve(args.where.role ? 0 : users)) },
       auditLog: { create: jest.fn() },
     };
     const snapshot = { purpose: 'ORGANIZATION_SUBSCRIPTION', action: 'RENEW', organizationId: 'org-1', subscriptionId: 'sub-1', currentPlanId: 'enterprise-id', currentPriceId: 'enterprise-price', planId: 'professional-id', planKey: 'professional', planName: 'Professional', priceId: 'professional-price', amountMinor: 13000, catalogAmountMinor: 12000, billableUsers: 10, perUserMonthlyFeeMinor: 100, currency: 'INR', billingInterval: 'MONTHLY', entitlements: { maxUsers: 20 }, scheduledChangeEventId: 'scheduled-event', initiatedByUserId: 'admin-1' };

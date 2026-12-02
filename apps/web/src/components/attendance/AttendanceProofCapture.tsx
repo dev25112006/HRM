@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { apiFetch } from '@/lib/http';
 import { Button } from '@/components/ui/Button';
+import { fetchMe } from '@/lib/auth';
 
 type Proof = { file: File; latitude?: number; longitude?: number; accuracy?: number; capturedAt?: string };
 
@@ -15,8 +16,22 @@ export function AttendanceProofCapture({ employeeId, onComplete }: { employeeId?
   const [error, setError] = useState('');
   const [preview, setPreview] = useState('');
   const [cameraAttempt, setCameraAttempt] = useState(0);
+  const [showUpgrade, setShowUpgrade] = useState(false);
+  const [canManageGpsUpgrade, setCanManageGpsUpgrade] = useState(false);
   const video = useRef<HTMLVideoElement>(null);
   const stream = useRef<MediaStream | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    Promise.all([apiFetch('/attendance/requirements'), fetchMe()]).then(async ([response, user]) => {
+      if (!response.ok) return;
+      const value = await response.json();
+      if (!active) return;
+      setRequireLocation(value.requireLocation === true);
+      setCanManageGpsUpgrade(user.role === 'org_admin' || user.permissions.includes('attendance.manage') || user.permissions.includes('subscriptions.billing.manage'));
+    }).catch(() => undefined);
+    return () => { active = false; };
+  }, []);
 
   useEffect(() => {
     if (!punch) return;
@@ -47,7 +62,8 @@ export function AttendanceProofCapture({ employeeId, onComplete }: { employeeId?
       setPreview(URL.createObjectURL(blob));
       setLocationState(position ? `Location captured (±${Math.round(position.coords.accuracy)} m).` : 'Photo captured. Location is optional for this plan.');
     };
-    if (!navigator.geolocation) { if (requireLocation) setError('This plan requires location, but this browser does not support it.'); else save(); return; }
+    if (!requireLocation) { save(); return; }
+    if (!navigator.geolocation) { setError('This plan requires location, but this browser does not support it.'); return; }
     setLocationState('Requesting current location…');
     navigator.geolocation.getCurrentPosition(save, (geoError) => {
       setLocationState('Location unavailable.');
@@ -69,8 +85,10 @@ export function AttendanceProofCapture({ employeeId, onComplete }: { employeeId?
   };
 
   return <>
+    {!requireLocation && canManageGpsUpgrade && <button type="button" onClick={() => setShowUpgrade(true)} className="mb-4 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-2 text-sm font-medium text-indigo-800 hover:bg-indigo-100">Unlock GPS Attendance</button>}
     <div className="flex flex-wrap gap-2"><Button onClick={() => { setPunch('check-in'); setError(''); }}>Punch In</Button><Button variant="outline" onClick={() => { setPunch('check-out'); setError(''); }}>Punch Out</Button></div>
     {error && !punch && <p role="alert" className="text-sm text-danger">{error}</p>}
+    {showUpgrade && <div className="fixed inset-0 z-[60] flex justify-end bg-slate-950/45" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setShowUpgrade(false); }}><section role="dialog" aria-modal="true" aria-labelledby="gps-upgrade-title" className="h-full w-full max-w-md space-y-5 bg-card p-6 text-foreground shadow-2xl"><div className="flex items-start justify-between"><div><span className="rounded-full bg-indigo-100 px-3 py-1 text-xs font-bold uppercase tracking-wide text-indigo-800">Enterprise feature</span><h2 id="gps-upgrade-title" className="mt-5 text-xl font-semibold">Unlock GPS Attendance</h2></div><button type="button" onClick={() => setShowUpgrade(false)} aria-label="Close" className="rounded-lg px-3 py-2 hover:bg-muted">Close</button></div><p className="text-sm leading-6 text-muted-foreground">GPS-based attendance tracking is available with Enterprise. Upgrade your plan to capture employee attendance locations.</p><Button onClick={() => { window.location.href = '/subscription'; }}>Upgrade</Button></section></div>}
     {punch && <div role="dialog" aria-modal="true" aria-labelledby="attendance-proof-title" className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"><section className="w-full max-w-xl space-y-4 rounded-2xl bg-card p-5 text-foreground shadow-xl">
       <div className="flex items-start justify-between gap-3"><div><h2 id="attendance-proof-title" className="text-lg font-semibold">{punch === 'check-in' ? 'Punch in' : 'Punch out'}</h2><p className="text-sm text-muted-foreground">A photo is required. Location is {requireLocation ? 'required' : 'optional'} for your plan.</p></div><button type="button" onClick={close} className="rounded px-2 py-1" aria-label="Close">×</button></div>
       {!proof ? <><video ref={video} autoPlay playsInline muted className="max-h-72 w-full rounded-xl bg-black object-cover"/><p className="text-sm text-muted-foreground" role="status">{locationState}</p><Button type="button" onClick={capture}>Capture photo{requireLocation ? ' and location' : ''}</Button></> : <><img src={preview} alt="Captured attendance photo preview" className="max-h-72 w-full rounded-xl bg-black object-contain"/><p className="text-sm">{locationState}{proof.capturedAt ? ` Captured ${new Date(proof.capturedAt).toLocaleString()}.` : ''}</p>{proof.latitude !== undefined && proof.longitude !== undefined && <p className="text-xs text-muted-foreground">Coordinates: {proof.latitude.toFixed(5)}, {proof.longitude.toFixed(5)}</p>}<div className="flex flex-wrap gap-2"><Button variant="outline" onClick={() => { setProof(null); setPreview(''); setLocationState('Location has not been requested.'); setError(''); setCameraAttempt((value) => value + 1); }}>Retake</Button><Button onClick={submit} disabled={busy || (requireLocation && proof.latitude === undefined)}>{busy ? 'Submitting…' : `Confirm ${punch === 'check-in' ? 'Punch In' : 'Punch Out'}`}</Button></div></>}

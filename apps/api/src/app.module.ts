@@ -22,6 +22,10 @@ import { VendorsModule } from './vendors/vendors.module';
 import { SubscriptionAccessGuard } from './auth/subscription-access.guard';
 import { DocumentsModule } from './documents/documents.module';
 import { ReportsModule } from './reports/reports.module';
+import { AccountAccessModule } from './account-access/account-access.module';
+import { NotificationsModule } from './notifications/notifications.module';
+import { AiModule } from './ai/ai.module';
+import { EmployeeExperienceModule } from './employee-experience/employee-experience.module';
 
 @Module({
   imports: [
@@ -41,6 +45,10 @@ import { ReportsModule } from './reports/reports.module';
     VendorsModule,
     DocumentsModule,
     ReportsModule,
+    NotificationsModule,
+    AccountAccessModule,
+    AiModule,
+    EmployeeExperienceModule,
   ],
   controllers: [],
   providers: [

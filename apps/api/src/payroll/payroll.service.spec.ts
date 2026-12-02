@@ -319,4 +319,27 @@ describe('PayrollService', () => {
     expect(harness.getStatus()).toBe(PayrollPeriodStatus.DRAFT);
     expect(harness.getRecords()).toEqual([{ id: 'existing-record' }]);
   });
+
+  it('returns standard payslips without detailed component breakdown on Professional', async () => {
+    const record = { id: 'record-1', calculationDetails: { basePay: '1000.00', components: [{ code: 'HRA', type: 'EARNING', amount: '200.00' }] } };
+    const prisma = {
+      employeeProfile: { findFirst: jest.fn().mockResolvedValue({ id: 'employee-1' }) },
+      payrollRecord: { findMany: jest.fn().mockResolvedValue([record]) },
+      tenantSubscription: { findUnique: jest.fn().mockResolvedValue({ entitlements: { detailedPayslips: false }, plan: { entitlements: { detailedPayslips: true } } }) },
+    };
+    const result = await new PayrollService(prisma as unknown as PrismaService).findMyPayrollRecords(user);
+    expect(result[0]).toMatchObject({ id: 'record-1', payslipDetailLevel: 'STANDARD' });
+    expect(result[0]).not.toHaveProperty('calculationDetails');
+  });
+
+  it('returns only persisted payroll components for Enterprise detailed payslips', async () => {
+    const breakdown = { basePay: '1000.00', components: [{ code: 'HRA', type: 'EARNING', amount: '200.00' }] };
+    const prisma = {
+      employeeProfile: { findFirst: jest.fn().mockResolvedValue({ id: 'employee-1' }) },
+      payrollRecord: { findMany: jest.fn().mockResolvedValue([{ id: 'record-1', calculationDetails: breakdown }]) },
+      tenantSubscription: { findUnique: jest.fn().mockResolvedValue({ entitlements: { detailedPayslips: true }, plan: { entitlements: {} } }) },
+    };
+    const result = await new PayrollService(prisma as unknown as PrismaService).findMyPayrollRecords(user);
+    expect(result[0]).toMatchObject({ id: 'record-1', payslipDetailLevel: 'DETAILED', calculationDetails: breakdown });
+  });
 });

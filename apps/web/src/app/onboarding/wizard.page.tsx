@@ -1,8 +1,9 @@
-﻿'use client';
+'use client';
 
 import { useState, useEffect } from 'react';
 import Link from 'next/link';
 import * as P from '@/lib/platform';
+import { BrandLogo } from '@/components/branding/BrandLogo';
 import { useOnboardingProgress } from '@/hooks/useOnboardingProgress';
 import { Button } from '@/components/ui/Button';
 
@@ -18,11 +19,11 @@ export default function OnboardingWizard() {
 
   return (
     <div className="min-h-screen bg-white text-slate-900">
-      <header className="border-b border-slate-200 bg-white">
+      <header className="border-b border-sidebar-border bg-sidebar text-sidebar-foreground">
         <div className="mx-auto flex max-w-7xl items-center justify-between px-6 py-4">
-          <div className="text-xl font-bold text-blue-600">People Pilot</div>
-          <nav className="hidden gap-6 text-sm font-medium text-slate-600 md:flex">
-            <Link href="/" className="hover:text-blue-600">Home</Link>
+          <Link href="/" aria-label="People Pilot home"><BrandLogo className="h-11 w-44 rounded-md" /></Link>
+          <nav className="hidden gap-6 text-sm font-medium text-slate-200 md:flex">
+            <Link href="/" className="hover:text-amber-400">Home</Link>
             <Link href="/features">Features</Link>
             <Link href="/pricing">Pricing</Link>
             <Link href="/contact">Contact</Link>
@@ -77,8 +78,8 @@ export default function OnboardingWizard() {
         <div className="mx-auto max-w-7xl px-6 text-sm text-slate-500">
           <p>People Pilot - Cloud-hosted human resource management.</p>
           <div className="mt-3 flex gap-4">
-            <Link href="/features" className="hover:text-blue-600">Features</Link>
-            <Link href="/pricing" className="hover:text-blue-600">Pricing</Link>
+            <Link href="/features" className="hover:text-amber-400">Features</Link>
+            <Link href="/pricing" className="hover:text-amber-400">Pricing</Link>
             <Link href="/contact">Contact</Link>
           </div>
         </div>

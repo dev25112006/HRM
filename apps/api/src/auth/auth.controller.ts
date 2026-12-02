@@ -1,4 +1,4 @@
-import { Controller, Post, Body, Req, Res, Get, HttpException, HttpStatus, UnauthorizedException, GoneException } from '@nestjs/common';
+import { Controller, Post, Body, Req, Res, Get, HttpException, HttpStatus, UnauthorizedException, GoneException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { Request, Response } from 'express';
 import { AuthService } from './auth.service';
 import { Public } from './decorators/public.decorator';
@@ -17,6 +17,11 @@ class LoginDto {
 
   @IsOptional() @IsBoolean()
   rememberMe?: boolean;
+}
+
+class LocalLoginLockoutResetDto {
+  @IsEmail() @MaxLength(254)
+  email!: string;
 }
 
 class PasswordResetRequestDto {
@@ -64,10 +69,32 @@ export class AuthController {
     throw new GoneException('PAID_CHECKOUT_REQUIRED');
   }
 
-  private rateLimit(ip: string, scope = 'login') {
+  private rateLimitConfig() {
+    const configuredMax = Number(process.env.AUTH_LOGIN_RATE_LIMIT_MAX ?? 10);
+    const configuredWindow = Number(process.env.AUTH_LOGIN_RATE_LIMIT_WINDOW_MS ?? 15 * 60 * 1000);
+    return {
+      max: Number.isSafeInteger(configuredMax) && configuredMax > 0 ? configuredMax : 10,
+      windowMs: Number.isSafeInteger(configuredWindow) && configuredWindow > 0 ? configuredWindow : 15 * 60 * 1000,
+    };
+  }
+
+  private clientIp(req: Request): string {
+    const rawRemote = String(req.socket.remoteAddress ?? 'unknown').toLowerCase();
+    const remote = rawRemote.startsWith('::ffff:') ? rawRemote.slice('::ffff:'.length) : rawRemote;
+    const trustedProxies = new Set((process.env.TRUSTED_PROXY_IPS ?? '').split(',').map((value) => value.trim().toLowerCase()).filter(Boolean));
+    if (!trustedProxies.has(remote)) return remote;
+    const forwarded = req.headers['x-forwarded-for'];
+    const firstForwarded = typeof forwarded === 'string' ? forwarded.split(',')[0]?.trim().toLowerCase() : undefined;
+    return firstForwarded || remote;
+  }
+
+  private loginKey(ip: string, email: string) {
+    return `login:${ip}:${email.trim().toLowerCase()}`;
+  }
+
+  private rateLimit(key: string) {
     const now = Date.now();
-    const windowMs = 15 * 60 * 1000;
-    const max = 10;
+    const { max } = this.rateLimitConfig();
     const maxEntries = 10000;
 
     // Remove expired entries so the map cannot grow indefinitely.
@@ -81,16 +108,20 @@ export class AuthController {
       if (oldestKey) this.attempts.delete(oldestKey);
     }
 
-    const key = `${scope}:${ip}`;
     const entry = this.attempts.get(key);
-    if (!entry || entry.resetAt < now) {
-      this.attempts.set(key, { count: 1, resetAt: now + windowMs });
-      return;
-    }
-    if (entry.count >= max) {
-      throw new HttpException('Too many login attempts', HttpStatus.TOO_MANY_REQUESTS);
-    }
-    entry.count += 1;
+    if (entry && entry.resetAt >= now && entry.count >= max) throw new HttpException('Too many failed login attempts. Please try again later.', HttpStatus.TOO_MANY_REQUESTS);
+  }
+
+  private recordFailedAttempt(key: string) {
+    const now = Date.now();
+    const { windowMs } = this.rateLimitConfig();
+    const existing = this.attempts.get(key);
+    if (!existing || existing.resetAt < now) this.attempts.set(key, { count: 1, resetAt: now + windowMs });
+    else existing.count += 1;
+  }
+
+  private clearFailedAttempts(key: string) {
+    this.attempts.delete(key);
   }
 
   private setCookies(res: Response, accessToken: string, refreshToken: string, rememberMe = true) {
@@ -117,14 +148,46 @@ export class AuthController {
     } as const;
   }
 
+  private clearAuthCookies(res: Response, req: Request) {
+    const paths: Record<string, string[]> = { access_token: ['/', '/auth'], refresh_token: ['/auth', '/'], remember_me: ['/auth', '/'] };
+    const host = String(req.hostname ?? '').toLowerCase();
+    const localDomain = process.env.NODE_ENV !== 'production' && ['localhost', '127.0.0.1'].includes(host) ? host : undefined;
+    for (const [name, cookiePaths] of Object.entries(paths)) {
+      for (const path of cookiePaths) {
+        const options = this.cookieOptions(path);
+        res.clearCookie(name, options);
+        if (localDomain) res.clearCookie(name, { ...options, domain: localDomain });
+      }
+    }
+  }
+
+  private cookieValues(req: Request, name: string): string[] {
+    const prefix = `${name}=`;
+    return (req.headers.cookie ?? '').split(';').map((part) => part.trim()).filter((part) => part.startsWith(prefix)).map((part) => {
+      const value = part.slice(prefix.length);
+      try { return decodeURIComponent(value); } catch { return value; }
+    });
+  }
+
   @Post('login')
   async login(@Body() dto: LoginDto, @Req() req: Request, @Res({ passthrough: true }) res: Response) {
-    const ip = req.ip ?? req.socket.remoteAddress ?? 'unknown';
-    this.rateLimit(ip);
-    const result = await this.auth.login(dto.email, dto.password, {
-      ipAddress: ip,
-      userAgent: req.headers['user-agent'],
-    });
+    const ip = this.clientIp(req);
+    const key = this.loginKey(ip, dto.email);
+    this.rateLimit(key);
+    let result;
+    try {
+      result = await this.auth.login(dto.email, dto.password, {
+        ipAddress: ip,
+        userAgent: req.headers['user-agent'],
+        previousAccessTokens: this.cookieValues(req, 'access_token'),
+        previousRefreshTokens: this.cookieValues(req, 'refresh_token'),
+      });
+    } catch (error) {
+      if (error instanceof UnauthorizedException) this.recordFailedAttempt(key);
+      throw error;
+    }
+    this.clearFailedAttempts(key);
+    this.clearAuthCookies(res, req);
     this.setCookies(res, result.accessToken, result.refreshToken, dto.rememberMe ?? true);
     return {
       user: result.user,
@@ -135,21 +198,37 @@ export class AuthController {
     };
   }
 
+  @Post('dev/clear-login-lockout')
+  clearLocalDemoLoginLockout(@Body() dto: LocalLoginLockoutResetDto, @Req() req: Request) {
+    // The existing limiter is deliberately IP-scoped (not email-scoped). Only
+    // clear the caller's loopback IP bucket for the three allowlisted demo
+    // identities, and only while the app is explicitly configured for the
+    // isolated local demo database. Production always receives a not-found.
+    if (process.env.NODE_ENV !== 'development' || process.env.ALLOW_PEOPLE_PILOT_DEMO_SEED !== 'YES') throw new NotFoundException();
+    let databaseName = '';
+    try { databaseName = new URL(process.env.DATABASE_URL ?? '').pathname.replace(/^\/+/, '').toLowerCase(); } catch { /* return not found below */ }
+    if (decodeURIComponent(databaseName) !== 'hrm_demo_subscriptions') throw new NotFoundException();
+    const remote = req.socket.remoteAddress?.toLowerCase() ?? '';
+    if (!['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(remote)) throw new ForbiddenException('This development-only action is loopback restricted.');
+    const email = dto.email.trim().toLowerCase();
+    if (!['enterprise2-admin@peoplepilot.local', 'enterprise2-hr@peoplepilot.local', 'enterprise2-employee@peoplepilot.local'].includes(email)) throw new NotFoundException();
+    const ip = this.clientIp(req);
+    const cleared = this.attempts.delete(this.loginKey(ip, email));
+    return { cleared, scope: 'this loopback IP and allowlisted account only', account: email };
+  }
+
   @Post('password/forgot')
   async requestPasswordReset(@Body() dto: PasswordResetRequestDto, @Req() req: Request) {
-    this.rateLimit(req.ip ?? req.socket.remoteAddress ?? 'unknown', 'password-reset-request');
+    this.rateLimit(`password-reset-request:${this.clientIp(req)}`);
     await this.auth.requestPasswordReset(dto.email, { ipAddress: req.ip, userAgent: req.headers['user-agent'] });
     return { accepted: true, message: 'If an active account exists and email delivery is configured, a secure reset link will be sent shortly.' };
   }
 
   @Post('password/reset')
   async resetPassword(@Body() dto: PasswordResetDto, @Req() req: Request, @Res({ passthrough: true }) res: Response) {
-    this.rateLimit(req.ip ?? req.socket.remoteAddress ?? 'unknown', 'password-reset-complete');
+    this.rateLimit(`password-reset-complete:${this.clientIp(req)}`);
     const result = await this.auth.resetPassword(dto.token, dto.password, dto.confirmPassword, { ipAddress: req.ip, userAgent: req.headers['user-agent'] });
-    const sameSite = this.cookieSameSite();
-    res.clearCookie('access_token', this.cookieOptions('/', sameSite));
-    res.clearCookie('refresh_token', this.cookieOptions('/auth', sameSite));
-    res.clearCookie('remember_me', this.cookieOptions('/auth', sameSite));
+    this.clearAuthCookies(res, req);
     return result;
   }
 
@@ -165,7 +244,7 @@ export class AuthController {
 
   @Post('activate')
   async activateOrganizationInvite(@Body() dto: ActivateOrganizationInviteDto, @Req() req: Request) {
-    this.rateLimit(req.ip ?? req.socket.remoteAddress ?? 'unknown');
+    this.rateLimit(`activate:${this.clientIp(req)}`);
     return this.auth.activateOrganizationInvite(dto.token, dto.password);
   }
 
@@ -175,17 +254,22 @@ export class AuthController {
     @Req() req: Request,
     @Res({ passthrough: true }) res: Response,
   ) {
-    const ip = req.ip ?? req.socket.remoteAddress ?? 'unknown';
-    this.rateLimit(ip);
-
-    const result = await this.auth.demoLogin(dto.role, {
-      ipAddress: ip,
-      userAgent: req.headers['user-agent'],
-      previousRefreshToken: this.parseCookie(
-        req.headers.cookie,
-        'refresh_token',
-      ),
-    });
+    const ip = this.clientIp(req);
+    const key = `demo-login:${ip}:${dto.role}`;
+    this.rateLimit(key);
+    let result;
+    try {
+      result = await this.auth.demoLogin(dto.role, {
+        ipAddress: ip,
+        userAgent: req.headers['user-agent'],
+        previousRefreshToken: this.parseCookie(req.headers.cookie, 'refresh_token'),
+      });
+    } catch (error) {
+      this.recordFailedAttempt(key);
+      throw error;
+    }
+    this.clearFailedAttempts(key);
+    this.clearAuthCookies(res, req);
     this.setCookies(res, result.accessToken, result.refreshToken);
     return {
       user: result.user,
@@ -210,13 +294,11 @@ export class AuthController {
 
   @Post('logout')
   async logout(@Req() req: Request, @Res({ passthrough: true }) res: Response) {
-    const refreshToken = this.parseCookie(req.headers.cookie, 'refresh_token');
-    const accessToken = this.parseCookie(req.headers.cookie, 'access_token') ?? this.bearerToken(req);
-    await this.auth.logout(refreshToken, accessToken);
-    const sameSite = this.cookieSameSite();
-    res.clearCookie('access_token', this.cookieOptions('/', sameSite));
-    res.clearCookie('refresh_token', this.cookieOptions('/auth', sameSite));
-    res.clearCookie('remember_me', this.cookieOptions('/auth', sameSite));
+    const refreshTokens = this.cookieValues(req, 'refresh_token');
+    const accessTokens = [...this.cookieValues(req, 'access_token'), ...(this.bearerToken(req) ? [this.bearerToken(req)!] : [])];
+    for (const token of new Set(accessTokens)) await this.auth.logout(undefined, token);
+    for (const token of new Set(refreshTokens)) await this.auth.logout(token);
+    this.clearAuthCookies(res, req);
     return { ok: true };
   }
 

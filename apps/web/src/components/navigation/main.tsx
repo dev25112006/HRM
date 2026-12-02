@@ -4,6 +4,7 @@
 import Link from "next/link";
 import { useState, useEffect } from "react";
 import { Sun, Moon, Menu, X } from "lucide-react";
+import { BrandLogo } from '@/components/branding/BrandLogo';
 
 const navigationLinks = [
   { label: "Home", href: "#hero" },
@@ -40,16 +41,15 @@ export function Navigation() {
     <nav
       className={`fixed top-0 left-0 right-0 z-50 backdrop-blur border-b border-border/50 transition-all duration-300 ${
         scrollY > 20
-          ? "bg-white/95 shadow-md"
-          : "bg-white/90 shadow-sm"
+          ? "bg-sidebar/95 text-sidebar-foreground shadow-md"
+          : "bg-sidebar/90 text-sidebar-foreground shadow-sm"
       }`}
     >
       <div className="max-w-7xl mx-auto px-6 h-20">
         <div className="flex items-center justify-between h-full">
           {/* Logo */}
           <Link href="/" className="flex items-center gap-1">
-            <span className="text-xl font-bold text-primary">MYR</span>
-            <span className="text-sm text-muted">HRM</span>
+            <BrandLogo className="h-12 w-48 rounded-md" />
           </Link>
 
           {/* Desktop Navigation */}
@@ -58,7 +58,7 @@ export function Navigation() {
               <Link
                 key={item.href}
                 href={item.href}
-                className="text-muted hover:text-primary transition-colors"
+                className="text-sidebar-foreground/80 hover:text-primary transition-colors"
               >
                 {item.label}
               </Link>
@@ -69,14 +69,14 @@ export function Navigation() {
           <div className="hidden md:flex items-center gap-4">
             <Link
               href="/login"
-              className="text-primary hover:text-primary/80 transition-colors"
+              className="text-amber-300 hover:text-amber-200 transition-colors"
             >
               Login
             </Link>
 
             <Link
               href="/register"
-              className="px-5 py-2.5 rounded-lg bg-primary text-white hover:opacity-90 transition-opacity"
+              className="px-5 py-2.5 rounded-lg bg-primary text-primary-foreground hover:opacity-90 transition-opacity"
             >
               Register
             </Link>
@@ -91,7 +91,7 @@ export function Navigation() {
             <button
               type="button"
               onClick={() => setMobileOpen((prev) => !prev)}
-              className="p-2 rounded-lg hover:bg-gray-100"
+              className="p-2 rounded-lg hover:bg-white/10"
               aria-label={mobileOpen ? "Close menu" : "Open menu"}
               aria-expanded={mobileOpen}
             >
