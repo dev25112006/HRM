@@ -6,10 +6,12 @@ import Link from 'next/link';
 import {
   BarChart, Building2, ChevronLeft, ChevronRight, CreditCard, FileText,
   LayoutDashboard, Mail, Package, Settings, ShieldCheck, ShoppingCart, Users, UserPlus,
+  Moon, Sun,
 } from 'lucide-react';
 import { fetchMe, logout as apiLogout } from '@/lib/auth';
 import * as P from '@/lib/platform';
 import { BrandLogo } from '@/components/branding/BrandLogo';
+import { useTheme } from '@/components/providers/ThemeProvider';
 
 const navItems = [
   { href: '/platform', label: 'Dashboard', Icon: LayoutDashboard },
@@ -33,6 +35,7 @@ function IconMenu(props: React.SVGProps<SVGSVGElement>) {
 }
 
 export default function PlatformLayout({ children }: { children: React.ReactNode }) {
+  const { theme, toggleTheme } = useTheme();
   const router = useRouter();
   const pathname = usePathname();
   const [allowed, setAllowed] = useState<boolean | null>(null);
@@ -157,9 +160,14 @@ export default function PlatformLayout({ children }: { children: React.ReactNode
                   <h1 className="text-lg font-semibold text-foreground">{activeLabel}</h1>
                 </div>
               </div>
-              <div className="text-right">
-                <p className="text-sm font-medium text-foreground">{user?.firstName} {user?.lastName}</p>
-                <p className="text-xs text-muted-foreground">Super Admin</p>
+              <div className="flex items-center gap-3">
+                <button type="button" onClick={toggleTheme} aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'} aria-pressed={theme === 'dark'} title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'} className="rounded-lg p-2 text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-primary/40">
+                  {theme === 'dark' ? <Sun className="h-5 w-5" aria-hidden="true" /> : <Moon className="h-5 w-5" aria-hidden="true" />}
+                </button>
+                <div className="text-right">
+                  <p className="text-sm font-medium text-foreground">{user?.firstName} {user?.lastName}</p>
+                  <p className="text-xs text-muted-foreground">Super Admin</p>
+                </div>
               </div>
             </div>
           </header>

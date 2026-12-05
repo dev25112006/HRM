@@ -6,7 +6,9 @@ export type Theme = 'light' | 'dark';
 
 interface ThemeContextValue {
   theme: Theme;
+  mode: Theme;
   setTheme: (theme: Theme) => void;
+  setMode: (theme: Theme) => void;
   toggleTheme: () => void;
 }
 
@@ -17,13 +19,11 @@ const STORAGE_KEY = 'hrm.theme';
 function getInitialTheme(): Theme {
   if (typeof window === 'undefined') return 'light';
   try {
-    const stored = window.localStorage.getItem(STORAGE_KEY);
+    const stored = window.localStorage.getItem(STORAGE_KEY)
+      ?? window.localStorage.getItem('hrm-theme');
     if (stored === 'light' || stored === 'dark') return stored;
   } catch {
     // ignore
-  }
-  if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
-    return 'dark';
   }
   return 'light';
 }
@@ -36,6 +36,11 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     const initial = getInitialTheme();
     setThemeState(initial);
     document.documentElement.classList.toggle('dark', initial === 'dark');
+    try {
+      window.localStorage.setItem(STORAGE_KEY, initial);
+    } catch {
+      // ignore
+    }
     setMounted(true);
   }, []);
 
@@ -57,7 +62,7 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
   void mounted;
 
   return (
-    <ThemeContext.Provider value={{ theme, setTheme, toggleTheme }}>
+    <ThemeContext.Provider value={{ theme, mode: theme, setTheme, setMode: setTheme, toggleTheme }}>
       {children}
     </ThemeContext.Provider>
   );
