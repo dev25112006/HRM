@@ -26,13 +26,13 @@ services:
       - key: API_PORT
         value: 4000
       - key: CORS_ORIGIN
-        value: https://peoplepilot-hrm-single.onrender.com
+        value: https://hrm-s9kf.onrender.com
       - key: PUBLIC_APP_URL
-        value: https://peoplepilot-hrm-single.onrender.com
+        value: https://hrm-s9kf.onrender.com
       - key: NEXT_PUBLIC_URL
-        value: https://peoplepilot-hrm-single.onrender.com
+        value: https://hrm-s9kf.onrender.com
       - key: NEXT_PUBLIC_API_BASE_URL
-        value: https://peoplepilot-hrm-single.onrender.com/backend
+        value: https://hrm-s9kf.onrender.com/backend
       - key: DATABASE_URL
         sync: false
       - key: JWT_SECRET
