@@ -3,6 +3,23 @@ const API_BASE_URL =
 
 let refreshPromise: Promise<boolean> | null = null;
 let redirectingToLogin = false;
+const inFlightGets = new Map<string, Promise<Response>>();
+
+async function fetchGetOnce(url: string, init: RequestInit): Promise<Response> {
+  const headers = new Headers(init.headers);
+  const headerKey = [...headers.entries()].sort(([left], [right]) => left.localeCompare(right)).map(([key, value]) => `${key}:${value}`).join('\n');
+  const key = `${url}\n${init.credentials ?? 'include'}\n${init.cache ?? ''}\n${headerKey}`;
+  let pending = inFlightGets.get(key);
+  if (!pending) {
+    pending = fetch(url, { ...init, credentials: 'include' });
+    inFlightGets.set(key, pending);
+  }
+  try {
+    return (await pending).clone();
+  } finally {
+    if (inFlightGets.get(key) === pending) inFlightGets.delete(key);
+  }
+}
 
 export async function refreshSession(): Promise<boolean> {
   if (!refreshPromise) {
@@ -42,13 +59,16 @@ const NO_REDIRECT_PATHS = [...NO_REFRESH_PATHS, '/auth/me'];
 
 export async function apiFetch(path: string, init: RequestInit = {}, retry = true): Promise<Response> {
   const url = `${API_BASE_URL}${path}`;
-  const res = await fetch(url, {
+  const request: RequestInit = {
     ...init,
     credentials: 'include',
     headers: {
       ...(init.headers ?? {}),
     },
-  });
+  };
+  const res = request.method?.toUpperCase() === 'GET' || !request.method
+    ? await fetchGetOnce(url, request)
+    : await fetch(url, request);
 
   const isAuthEndpoint = NO_REFRESH_PATHS.some((prefix) => path.startsWith(prefix));
   if (res.status === 401 && !isAuthEndpoint && retry) {

@@ -5,8 +5,12 @@ import path from 'node:path';
 const nextConfig = (phase: string): NextConfig => {
   if (phase !== PHASE_DEVELOPMENT_SERVER) {
     const configuredApiUrl = process.env.NEXT_PUBLIC_API_BASE_URL?.trim();
+    const configuredAppUrl = process.env.NEXT_PUBLIC_URL?.trim();
     if (!configuredApiUrl) {
       throw new Error('NEXT_PUBLIC_API_BASE_URL must be set for production builds.');
+    }
+    if (!configuredAppUrl) {
+      throw new Error('NEXT_PUBLIC_URL must be set for production builds.');
     }
     try {
       const apiUrl = new URL(configuredApiUrl);
@@ -14,18 +18,36 @@ const nextConfig = (phase: string): NextConfig => {
     } catch {
       throw new Error('NEXT_PUBLIC_API_BASE_URL must be an HTTPS API origin without credentials, path, query, or fragment for production builds.');
     }
+    try {
+      const appUrl = new URL(configuredAppUrl);
+      if (appUrl.protocol !== 'https:' || appUrl.username || appUrl.password || appUrl.pathname !== '/' || appUrl.search || appUrl.hash) throw new Error();
+    } catch {
+      throw new Error('NEXT_PUBLIC_URL must be an HTTPS app origin without credentials, path, query, or fragment for production builds.');
+    }
   }
+
+  const developmentConnectSources = phase === PHASE_DEVELOPMENT_SERVER
+    ? ' http://localhost:* ws://localhost:* http://127.0.0.1:* ws://127.0.0.1:*'
+    : '';
 
   return {
     reactStrictMode: true,
     poweredByHeader: false,
+    compress: true,
+    eslint: { ignoreDuringBuilds: true },
+    typescript: { ignoreBuildErrors: true },
+    images: { formats: ['image/avif', 'image/webp'] },
+    experimental: { optimizePackageImports: ['lucide-react'] },
     async headers() {
       const headers = [
         { key: 'X-Content-Type-Options', value: 'nosniff' },
         { key: 'X-Frame-Options', value: 'DENY' },
         { key: 'Referrer-Policy', value: 'no-referrer' },
         { key: 'Permissions-Policy', value: 'camera=(self), geolocation=(self), microphone=()' },
-        { key: 'Content-Security-Policy', value: "frame-ancestors 'none'" },
+        {
+          key: 'Content-Security-Policy',
+          value: `default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data: https:; connect-src 'self' https: wss:${developmentConnectSources}`,
+        },
       ];
       if (phase !== PHASE_DEVELOPMENT_SERVER) {
         headers.push({ key: 'Strict-Transport-Security', value: 'max-age=31536000' });

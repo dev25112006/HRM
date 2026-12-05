@@ -1,4 +1,4 @@
-import { Request } from 'express';
+import type { Request } from 'express';
 import { JwtPayload } from './crypto';
 
 export interface AuthenticatedRequest extends Request {

@@ -40,7 +40,7 @@ export function useOrganizationSubscription() {
     const timer = window.setInterval(() => void reload(), 5 * 60 * 1000);
     return () => window.clearInterval(timer);
   }, [reload]);
-  return { data: data ? { data: { subscription: data.subscription, plan: data.subscription?.plan }, daysRemaining: data.daysRemaining } : null, isLoading, error, reload };
+  return { data: data ? { data: { subscription: data.subscription, plan: data.subscription?.plan, usage: data.usage }, daysRemaining: data.daysRemaining } : null, isLoading, error, reload };
 }
 
 export function useOrganizationUsage() {

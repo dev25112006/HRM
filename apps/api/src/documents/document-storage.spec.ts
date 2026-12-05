@@ -1,29 +1,26 @@
 import { BadRequestException, InternalServerErrorException } from '@nestjs/common';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { DocumentStorage } from './document-storage';
 
 describe('DocumentStorage', () => {
-  let root: string;
   let storage: DocumentStorage;
-  const previousDirectory = process.env.DOCUMENT_STORAGE_DIR;
-  const previousKey = process.env.DOCUMENT_STORAGE_ENCRYPTION_KEY;
+  const rows = new Map<string, Uint8Array>();
+  const prisma: any = { storedFile: {
+    create: jest.fn(async ({ data }: any) => { rows.set(data.storageKey, data.content); }),
+    findUnique: jest.fn(async ({ where }: any) => rows.has(where.storageKey) ? { content: rows.get(where.storageKey) } : null),
+    deleteMany: jest.fn(async ({ where }: any) => ({ count: Number(rows.delete(where.storageKey)) })),
+  } };
+  const previousKey = process.env.FILE_STORAGE_ENCRYPTION_KEY;
   const previousLimit = process.env.DOCUMENT_MAX_FILE_SIZE_MB;
 
   beforeEach(async () => {
-    root = await mkdtemp(join(tmpdir(), 'hrm-documents-'));
-    process.env.DOCUMENT_STORAGE_DIR = root;
-    process.env.DOCUMENT_STORAGE_ENCRYPTION_KEY = 'a'.repeat(64);
-    storage = new DocumentStorage();
+    rows.clear();
+    process.env.FILE_STORAGE_ENCRYPTION_KEY = 'a'.repeat(64);
+    storage = new DocumentStorage(prisma);
   });
 
   afterEach(async () => {
-    await rm(root, { recursive: true, force: true });
-    if (previousDirectory === undefined) delete process.env.DOCUMENT_STORAGE_DIR;
-    else process.env.DOCUMENT_STORAGE_DIR = previousDirectory;
-    if (previousKey === undefined) delete process.env.DOCUMENT_STORAGE_ENCRYPTION_KEY;
-    else process.env.DOCUMENT_STORAGE_ENCRYPTION_KEY = previousKey;
+    if (previousKey === undefined) delete process.env.FILE_STORAGE_ENCRYPTION_KEY;
+    else process.env.FILE_STORAGE_ENCRYPTION_KEY = previousKey;
     if (previousLimit === undefined) delete process.env.DOCUMENT_MAX_FILE_SIZE_MB;
     else process.env.DOCUMENT_MAX_FILE_SIZE_MB = previousLimit;
   });
@@ -39,7 +36,7 @@ describe('DocumentStorage', () => {
 
     expect(stored.originalFilename).toBe('passport.pdf');
     expect(await storage.read(stored.storageKey)).toEqual(document);
-    const encrypted = await readFile(join(root, stored.storageKey));
+    const encrypted = Buffer.from(rows.get(stored.storageKey)!);
     expect(encrypted.includes(document)).toBe(false);
   });
 
@@ -62,7 +59,7 @@ describe('DocumentStorage', () => {
   });
 
   it('fails closed when encryption is not configured', async () => {
-    delete process.env.DOCUMENT_STORAGE_ENCRYPTION_KEY;
+    delete process.env.FILE_STORAGE_ENCRYPTION_KEY;
     await expect(storage.save({ buffer: Buffer.from('%PDF-1.7\n%%EOF'), originalname: 'ok.pdf', mimetype: 'application/pdf', size: 13 }))
       .rejects.toBeInstanceOf(InternalServerErrorException);
   });

@@ -4,15 +4,14 @@
   "version": "0.1.0",
   "description": "Cloud-hosted, multi-tenant Human Resource Management System (HRM).",
   "scripts": {
+    "predev": "pnpm --filter @hrm/shared build",
     "dev": "pnpm --parallel --filter @hrm/web --filter @hrm/api dev",
-    "build": "pnpm -r build",
+    "build": "pnpm --filter @hrm/shared build && pnpm --parallel --filter @hrm/api --filter @hrm/web build",
     "lint": "pnpm -r lint",
     "test": "pnpm -r test",
     "typecheck": "pnpm -r typecheck",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "db:up": "docker compose up -d postgres",
-    "db:down": "docker compose down",
     "db:validate": "pnpm --filter @hrm/api prisma:validate",
     "db:migrate:dev": "pnpm --filter @hrm/api prisma:migrate",
     "db:migrate:status": "pnpm --filter @hrm/api prisma:migrate:status",
@@ -39,6 +38,7 @@
       "multer": "2.5.0",
       "deepmerge-ts": "8.0.2",
       "effect": "3.22.1",
+      "ws": "8.23.1",
       "@nestjs/cli>glob": "14.0.2",
       "@typescript-eslint/typescript-estree>minimatch": "11.0.1"
     }

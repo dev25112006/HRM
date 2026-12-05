@@ -45,6 +45,24 @@ export class AuthError extends Error {
   }
 }
 
+// Keep session discovery fast while moving between protected client routes.
+// The API still revalidates session, membership, and permissions on every call.
+const ME_CACHE_TTL_MS = 15_000;
+let cachedMe: { user: AuthUser; expiresAt: number } | null = null;
+let meRequest: Promise<AuthUser> | null = null;
+let meCacheGeneration = 0;
+
+function cacheAuthUser(user: AuthUser, generation = meCacheGeneration): AuthUser {
+  if (generation === meCacheGeneration) cachedMe = { user, expiresAt: Date.now() + ME_CACHE_TTL_MS };
+  return user;
+}
+
+function clearMeCache() {
+  meCacheGeneration += 1;
+  cachedMe = null;
+  meRequest = null;
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
 }
@@ -96,7 +114,7 @@ export async function login(email: string, password: string, rememberMe = true):
     throw new AuthError(Array.isArray(msg) ? msg.join(', ') : msg);
   }
   const body: MeResponse = (await res.json()) as MeResponse;
-  return mapMe(body);
+  return cacheAuthUser(mapMe(body));
 }
 
 export async function requestPasswordReset(email: string): Promise<void> {
@@ -140,9 +158,11 @@ export async function changeFirstLoginPassword(currentPassword: string, password
     try { const body: unknown = await response.json(); if (isRecord(body)) message = String(body.message ?? body.error ?? message); } catch { /* Use the safe fallback. */ }
     throw new AuthError(Array.isArray(message) ? message.join(', ') : message);
   }
+  clearMeCache();
 }
 
 export async function demoLogin(role: DemoRoleKey): Promise<AuthUser> {
+  clearMeCache();
   const res = await apiFetch('/auth/demo-login', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -159,19 +179,33 @@ export async function demoLogin(role: DemoRoleKey): Promise<AuthUser> {
     throw new AuthError(Array.isArray(message) ? message.join(', ') : message);
   }
   const body: MeResponse = (await res.json()) as MeResponse;
-  return mapMe(body);
+  return cacheAuthUser(mapMe(body));
 }
 
 export async function logout(): Promise<void> {
+  clearMeCache();
   await fetch(`${API_BASE_URL}/auth/logout`, { method: 'POST', credentials: 'include' });
 }
 
 export async function fetchMe(): Promise<AuthUser> {
-  const res = await apiFetch('/auth/me');
-  if (!res.ok) {
-    const message = res.status === 403 ? 'The signed-in account is not authorized for this route.' : res.status === 401 ? 'Unauthenticated' : `Unable to verify the session (HTTP ${res.status}).`;
-    throw new AuthError(message, res.status);
+  if (cachedMe && cachedMe.expiresAt > Date.now()) return cachedMe.user;
+  if (!meRequest) {
+    const generation = meCacheGeneration;
+    const pending = (async () => {
+      const res = await apiFetch('/auth/me');
+      if (!res.ok) {
+        const message = res.status === 403 ? 'The signed-in account is not authorized for this route.' : res.status === 401 ? 'Unauthenticated' : `Unable to verify the session (HTTP ${res.status}).`;
+        throw new AuthError(message, res.status);
+      }
+      const body: MeResponse = (await res.json()) as MeResponse;
+      return cacheAuthUser(mapMe(body), generation);
+    })();
+    meRequest = pending;
   }
-  const body: MeResponse = (await res.json()) as MeResponse;
-  return mapMe(body);
+  const pending = meRequest;
+  try {
+    return await pending;
+  } finally {
+    if (meRequest === pending) meRequest = null;
+  }
 }

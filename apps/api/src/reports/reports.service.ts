@@ -26,12 +26,11 @@ export class ReportsService {
 
   private async context(actor: Actor): Promise<Context> {
     if (!actor.orgId) throw new ForbiddenException('Organization context is required');
-    const membership = await this.prisma.organizationMembership.findFirst({
-      where: { userId: actor.sub, organizationId: actor.orgId, isActive: true, organization: { deletedAt: null } },
-      include: { role: { include: { permissions: { include: { permission: true } } } } },
-    });
-    if (!membership?.role) throw new ForbiddenException('No active organization membership');
-    return { organizationId: actor.orgId, roleKey: membership.role.key, permissions: membership.role.permissions.map((entry) => entry.permission.key) };
+    // JwtAuthGuard has already loaded the active tenant membership and current
+    // grants for this request. Re-reading them here adds another remote DB
+    // round trip to every report endpoint and is redundant authorization work.
+    if (!actor.role) throw new ForbiddenException('No active organization membership');
+    return { organizationId: actor.orgId, roleKey: actor.role, permissions: actor.permissions };
   }
 
   private async authorize(actor: Actor, section: string): Promise<Context> {

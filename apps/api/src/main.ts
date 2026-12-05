@@ -1,6 +1,7 @@
 import { NestFactory } from '@nestjs/core';
 import { ValidationPipe } from '@nestjs/common';
 import { config as loadEnv } from 'dotenv';
+import compression from 'compression';
 import { resolve } from 'node:path';
 import { AppModule } from './app.module';
 import { validateEnv } from './config/env.validation';
@@ -10,7 +11,7 @@ loadEnv({ path: resolve(process.cwd(), '..', '..', '.env') });
 async function bootstrap() {
   validateEnv(process.env);
 
-  const app = await NestFactory.create(AppModule, { cors: false, rawBody: true });
+  const app = await NestFactory.create(AppModule, { cors: false, rawBody: true, bodyParser: false });
   app.enableShutdownHooks();
 
   const expressApp = app.getHttpAdapter().getInstance();
@@ -26,6 +27,16 @@ async function bootstrap() {
     }
     next();
   });
+  app.use(compression({ threshold: 1024 }));
+
+  // Keep the framework's raw-body capture for signed payment webhooks while
+  // defining small, explicit limits for JSON and form requests.
+  const expressAdapter = app.getHttpAdapter();
+  if (typeof expressAdapter.useBodyParser !== 'function') {
+    throw new Error('The configured HTTP adapter must support explicit body parser limits.');
+  }
+  expressAdapter.useBodyParser('json', true, { limit: '100kb' });
+  expressAdapter.useBodyParser('urlencoded', true, { extended: true, limit: '100kb', parameterLimit: 1000 });
 
   // validateEnv rejects the development fallback and non-HTTPS origins in
   // production, so this is always an explicit allowlist there.

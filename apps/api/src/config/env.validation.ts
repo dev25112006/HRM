@@ -1,41 +1,42 @@
 import { z } from 'zod';
-import { isAbsolute } from 'node:path';
+
+const optional = <T extends z.ZodType>(schema: T) => z.preprocess(
+  (value) => typeof value === 'string' && value.trim() === '' ? undefined : value,
+  schema.optional(),
+);
 
 const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
-  DEPLOYMENT_ENV: z.enum(['staging', 'production']).optional(),
+  DEPLOYMENT_ENV: optional(z.enum(['staging', 'production'])),
   API_PORT: z.coerce.number().int().positive().default(4000),
   PORT: z.coerce.number().int().positive().default(4000),
   API_HOST: z.string().default('0.0.0.0'),
   CORS_ORIGIN: z.string().default('http://localhost:3000'),
-  AUTH_COOKIE_SAME_SITE: z.enum(['lax', 'strict', 'none']).optional(),
+  AUTH_COOKIE_SAME_SITE: optional(z.enum(['lax', 'strict', 'none'])),
   DATABASE_URL: z.string().min(1, 'DATABASE_URL is required'),
   JWT_SECRET: z.string().min(32, 'JWT_SECRET must be at least 32 characters'),
   LOG_LEVEL: z.string().default('info'),
   PAYMENT_PROVIDER_MODE: z.enum(['sandbox', 'payu', 'disabled']).default('sandbox'),
   PAYU_ENV: z.enum(['test', 'production']).default('test'),
-  PAYU_MERCHANT_KEY: z.string().min(1).optional(),
-  PAYU_MERCHANT_SALT: z.string().min(1).optional(),
-  PAYU_PAYMENT_URL: z.string().url().optional(),
-  PAYU_VERIFY_PAYMENT_URL: z.string().url().optional(),
-  PAYU_SUCCESS_URL: z.string().url().optional(),
-  PAYU_FAILURE_URL: z.string().url().optional(),
-  PAYU_WEBHOOK_URL: z.string().url().optional(),
-  PAYMENT_WEBHOOK_SECRET: z.string().min(32).optional(),
-  ORDER_ACCESS_SECRET: z.string().min(32).optional(),
-  PUBLIC_APP_URL: z.string().url().optional(),
+  PAYU_MERCHANT_KEY: optional(z.string().min(1)),
+  PAYU_MERCHANT_SALT: optional(z.string().min(1)),
+  PAYU_PAYMENT_URL: optional(z.string().url()),
+  PAYU_VERIFY_PAYMENT_URL: optional(z.string().url()),
+  PAYU_SUCCESS_URL: optional(z.string().url()),
+  PAYU_FAILURE_URL: optional(z.string().url()),
+  PAYU_WEBHOOK_URL: optional(z.string().url()),
+  PAYMENT_WEBHOOK_SECRET: optional(z.string().min(32)),
+  ORDER_ACCESS_SECRET: optional(z.string().min(32)),
+  PUBLIC_APP_URL: optional(z.string().url()),
   OUTBOX_POLL_INTERVAL_MS: z.coerce.number().int().min(500).max(60000).default(3000),
   PAYMENT_GRACE_PERIOD_DAYS: z.coerce.number().int().min(0).max(30).default(7),
-  EMAIL_PROVIDER_URL: z.string().url().optional(),
-  EMAIL_PROVIDER_API_KEY: z.string().min(1).optional(),
-  DOCUMENT_STORAGE_DIR: z.string().min(1).optional(),
-  DOCUMENT_STORAGE_ENCRYPTION_KEY: z.string().regex(/^[a-fA-F0-9]{64}$/, 'must be 64 hex characters').optional(),
-  ATTENDANCE_STORAGE_DIR: z.string().min(1).optional(),
-  ATTENDANCE_STORAGE_ENCRYPTION_KEY: z.string().regex(/^[a-fA-F0-9]{64}$/, 'must be 64 hex characters').optional(),
+  EMAIL_PROVIDER_URL: optional(z.string().url()),
+  EMAIL_PROVIDER_API_KEY: optional(z.string().min(1)),
+  FILE_STORAGE_ENCRYPTION_KEY: optional(z.string().regex(/^[a-fA-F0-9]{64}$/, 'must be 64 hex characters')),
   DOCUMENT_MAX_FILE_SIZE_MB: z.coerce.number().int().min(1).max(50).default(5),
-  AI_PROVIDER_URL: z.string().url().optional(),
-  AI_PROVIDER_API_KEY: z.string().min(1).optional(),
-  AI_PROVIDER_MODEL: z.string().min(1).optional(),
+  AI_PROVIDER_URL: optional(z.string().url()),
+  AI_PROVIDER_API_KEY: optional(z.string().min(1)),
+  AI_PROVIDER_MODEL: optional(z.string().min(1)),
 }).superRefine((env, context) => {
   const hasEmailProviderUrl = Boolean(env.EMAIL_PROVIDER_URL);
   const hasEmailProviderKey = Boolean(env.EMAIL_PROVIDER_API_KEY);
@@ -66,20 +67,8 @@ const envSchema = z.object({
       context.addIssue({ code: z.ZodIssueCode.custom, path: ['PAYU_ENV'], message: 'must be test for PayU in the staging deployment' });
     }
   }
-  if (env.NODE_ENV === 'production' && !env.DOCUMENT_STORAGE_ENCRYPTION_KEY) {
-    context.addIssue({ code: z.ZodIssueCode.custom, path: ['DOCUMENT_STORAGE_ENCRYPTION_KEY'], message: 'is required in production for encrypted private document storage' });
-  }
   if (env.NODE_ENV === 'production') {
-    if (!env.ATTENDANCE_STORAGE_ENCRYPTION_KEY) {
-      context.addIssue({ code: z.ZodIssueCode.custom, path: ['ATTENDANCE_STORAGE_ENCRYPTION_KEY'], message: 'is required in production for encrypted private attendance evidence' });
-    }
-    for (const field of ['DOCUMENT_STORAGE_DIR', 'ATTENDANCE_STORAGE_DIR'] as const) {
-      if (!env[field]) {
-        context.addIssue({ code: z.ZodIssueCode.custom, path: [field], message: 'is required in production and must point to a private durable storage mount' });
-      } else if (!isAbsolute(env[field])) {
-        context.addIssue({ code: z.ZodIssueCode.custom, path: [field], message: 'must be an absolute path to a private durable storage mount in production' });
-      }
-    }
+    if (!env.FILE_STORAGE_ENCRYPTION_KEY) context.addIssue({ code: z.ZodIssueCode.custom, path: ['FILE_STORAGE_ENCRYPTION_KEY'], message: 'is required in production for encrypted file data in PostgreSQL' });
   }
   if (env.PAYMENT_PROVIDER_MODE === 'payu') {
     for (const field of ['PAYU_MERCHANT_KEY', 'PAYU_MERCHANT_SALT', 'PAYU_SUCCESS_URL', 'PAYU_FAILURE_URL', 'PUBLIC_APP_URL'] as const) {

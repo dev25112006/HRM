@@ -1,5 +1,5 @@
 import { Controller, Post, Body, Req, Res, Get, HttpException, HttpStatus, UnauthorizedException, GoneException, ForbiddenException, NotFoundException } from '@nestjs/common';
-import { Request, Response } from 'express';
+import type { Request, Response } from 'express';
 import { AuthService } from './auth.service';
 import { Public } from './decorators/public.decorator';
 import { IsEmail, IsIn, IsOptional, IsString, IsBoolean, MaxLength, MinLength } from 'class-validator';

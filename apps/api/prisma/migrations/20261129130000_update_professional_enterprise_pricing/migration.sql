@@ -1,5 +1,14 @@
 BEGIN;
 
+-- Earlier catalogue bootstrap created Starter/Growth/Enterprise. Ensure the
+-- Professional plan required by this pricing migration exists without
+-- activating it or changing existing plan/customer records.
+INSERT INTO "SubscriptionPlan" ("id", "key", "name", "description", "isActive", "createdAt", "updatedAt", "productId", "entitlements", "tierRank")
+SELECT 'a31ddc7c-2b77-42b0-a88d-8837c7fac2da', 'professional', 'Professional', 'Configure entitlements and a versioned price before activation.', FALSE, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, product."id", '{}'::JSONB, 2
+FROM "Product" product
+WHERE product."slug" = 'hrm'
+ON CONFLICT ("key") DO NOTHING;
+
 -- Refuse a partial catalogue rather than silently publishing an incomplete price update.
 DO $$
 DECLARE

@@ -19,10 +19,9 @@ cp .env.production.example .env
 Required production settings include:
 - `DATABASE_URL` - PostgreSQL connection string from the database provider
 - `JWT_SECRET` - Generate with `openssl rand -hex 32`
-- `DOCUMENT_STORAGE_ENCRYPTION_KEY` - Generate a unique 32-byte hex key, for example with `openssl rand -hex 32`
+- `FILE_STORAGE_ENCRYPTION_KEY` - Generate a persistent 32-byte hex key with `openssl rand -hex 32`; document and attendance uploads are encrypted and stored in PostgreSQL.
 - `CORS_ORIGIN` - Exact frontend origin(s), comma-separated
 - `NEXT_PUBLIC_API_BASE_URL` and `PUBLIC_APP_URL` - Public API and frontend origins
-- `DOCUMENT_STORAGE_DIR` - Durable private storage mounted for the API
 
 The API supports an optional provider-independent email relay via
 `EMAIL_PROVIDER_URL` and `EMAIL_PROVIDER_API_KEY`. Password reset and
@@ -59,11 +58,9 @@ customer records.
 
 ### 2. PostgreSQL Configuration
 
-The project uses Docker Compose for development:
-
-```bash
-docker compose up -d postgres
-```
+For development, use a local PostgreSQL service or a dedicated development
+database and set `DATABASE_URL` in `.env`. On macOS with Homebrew PostgreSQL 16,
+start the service with `brew services start postgresql@16`.
 
 For production Render PostgreSQL:
 - Create a PostgreSQL database on Render
@@ -72,9 +69,8 @@ For production Render PostgreSQL:
 
 ### 3. Prisma Migration Deployment
 
-#### Development (Docker):
+#### Development (local PostgreSQL):
 ```bash
-pnpm db:up
 pnpm --filter @hrm/api prisma:generate
 pnpm db:migrate:dev
 ```
@@ -133,7 +129,7 @@ For this pnpm monorepo:
 - Build command: `pnpm install --frozen-lockfile && pnpm --filter @hrm/shared build && pnpm --filter @hrm/api build`.
 - Start command: `pnpm --filter @hrm/api start:prod`.
 - Health-check path: `/health/readiness`.
-- Mount a private durable disk at `/var/lib/hrm/private` and set both `DOCUMENT_STORAGE_DIR` and `ATTENDANCE_STORAGE_DIR` to subdirectories on that mount.
+- Back up the PostgreSQL database and `FILE_STORAGE_ENCRYPTION_KEY` together. Uploaded documents and attendance evidence are stored as encrypted PostgreSQL blobs.
 Render will use the environment variables from the dashboard.
 
 ### 6. CORS Configuration
@@ -278,11 +274,11 @@ Update the following after domain setup:
 
 - [ ] Set `NODE_ENV=production`
 - [ ] Generate secure `JWT_SECRET`
-- [ ] Configure `POSTGRES_PASSWORD`
+- [ ] Configure the Supabase PostgreSQL `DATABASE_URL`
 - [ ] Set up `CORS_ORIGIN` for production domain
 - [ ] Configure and verify email relay delivery
 - [ ] Implement and verify a real payment provider adapter (sandbox mode only today)
-- [ ] Configure durable private document storage and encryption key
+- [ ] Configure `FILE_STORAGE_ENCRYPTION_KEY` and back it up securely with the database
 - [ ] Run `pnpm prisma migrate deploy`
 - [ ] Test registration flow
 - [ ] Test onboarding wizard

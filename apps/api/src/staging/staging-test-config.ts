@@ -6,8 +6,7 @@ import { rootCertificates } from 'node:tls';
 
 export function makeStagingTestEnvironment() {
   const directory = mkdtempSync(join(tmpdir(), 'people-pilot-staging-test-'));
-  const ca = rootCertificates.find((certificate) => new X509Certificate(certificate).ca);
-  if (!ca) throw new Error('No trusted CA available for staging configuration tests');
+  const ca = currentCaCertificate();
   const caPath = join(directory, 'staging-ca.pem');
   writeFileSync(caPath, ca, { mode: 0o600 });
   const env = {
@@ -19,4 +18,16 @@ export function makeStagingTestEnvironment() {
     DATABASE_URL: `postgresql://staging:${randomBytes(24).toString('hex')}@staging-db.example.net:5432/peoplepilot_staging?sslmode=require&sslaccept=strict&sslcert=${encodeURIComponent(caPath)}`,
   };
   return { env, cleanup: () => rmSync(directory, { recursive: true, force: true }) };
+}
+
+export function currentCaCertificate(): string {
+  const now = Date.now();
+  const ca = rootCertificates.find((certificate) => {
+    try {
+      const parsed = new X509Certificate(certificate);
+      return parsed.ca && Date.parse(parsed.validFrom) <= now && Date.parse(parsed.validTo) > now;
+    } catch { return false; }
+  });
+  if (!ca) throw new Error('No trusted CA available for staging configuration tests');
+  return ca;
 }

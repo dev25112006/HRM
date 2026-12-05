@@ -40,7 +40,7 @@ describe('ReportsService access boundaries', () => {
 
   it('requires reports.view to open organization overview for non-admin roles', async () => {
     prisma.organizationMembership.findFirst.mockResolvedValue({ role: { key: 'hr_manager', permissions: [{ permission: { key: 'employees.view' } }] } });
-    await expect(service.overview({ ...actor, role: 'hr_manager' }, {})).rejects.toThrow('Missing reports.view permission');
+    await expect(service.overview({ ...actor, role: 'hr_manager', permissions: ['employees.view'] }, {})).rejects.toThrow('Missing reports.view permission');
   });
 
   it('serves only permission-authorized report sections within the active organization', async () => {
@@ -54,7 +54,7 @@ describe('ReportsService access boundaries', () => {
     prisma.designation.findMany.mockResolvedValue([]);
     prisma.employmentRecord.count.mockResolvedValue(0);
 
-    const result = await service.overview({ ...actor, role: 'hr_manager' }, { organizationId: 'org-other' } as never);
+    const result = await service.overview({ ...actor, role: 'hr_manager', permissions: ['reports.view', 'employees.view'] }, { organizationId: 'org-other' } as never);
 
     expect(result.scope).toBe('organization');
     expect(result.organizationId).toBe('org-own');
@@ -70,7 +70,7 @@ describe('ReportsService access boundaries', () => {
     prisma.department.findMany.mockResolvedValue([]);
     prisma.designation.findMany.mockResolvedValue([]);
     prisma.employmentRecord.count.mockResolvedValue(0);
-    await service.workforce(actor, { organizationId: 'org-other' } as never);
+    await service.workforce({ ...actor, role: 'hr_manager', permissions: ['employees.view'] }, { organizationId: 'org-other' } as never);
     expect(prisma.employeeProfile.count).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ organizationId: 'org-own' }) }));
     expect(prisma.employeeProfile.count).not.toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ organizationId: 'org-other' }) }));
     expect(prisma.employeeProfile.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ organizationId: 'org-own' }), take: 8 }));

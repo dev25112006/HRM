@@ -1,13 +1,12 @@
 import { assertBootstrapAuthorization, assertStagingTarget, hashBootstrapSecret, StagingSafetyError } from './staging-safety';
-import { createHash, randomBytes, X509Certificate } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { rootCertificates } from 'node:tls';
+import { currentCaCertificate } from './staging-test-config';
 
 const tempCaDir = mkdtempSync(join(tmpdir(), 'people-pilot-staging-ca-'));
-const caPem = rootCertificates.find((certificate) => new X509Certificate(certificate).ca);
-if (!caPem) throw new Error('No trusted CA available for staging URL tests');
+const caPem = currentCaCertificate();
 const caPath = join(tempCaDir, 'staging-ca.pem');
 writeFileSync(caPath, caPem, { mode: 0o600 });
 const testDbPassword = randomBytes(24).toString('hex');

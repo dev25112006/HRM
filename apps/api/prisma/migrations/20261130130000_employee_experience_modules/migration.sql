@@ -1,4 +1,4 @@
-﻿BEGIN;
+BEGIN;
 
 CREATE TABLE "TrainingProgram" (
   "id" TEXT PRIMARY KEY,

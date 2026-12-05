@@ -1,8 +1,8 @@
 import { BadRequestException, Injectable, InternalServerErrorException } from '@nestjs/common';
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from 'node:crypto';
-import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
-import { basename, resolve } from 'node:path';
+import { basename } from 'node:path';
 import { UploadedFile } from '../common/uploaded-file';
+import { PrismaService } from '../prisma/prisma.service';
 
 const SIGNATURE = Buffer.from('HRMDOC01');
 const MIME_EXTENSIONS: Record<string, string> = {
@@ -15,10 +15,10 @@ export type StoredDocument = { storageKey: string; originalFilename: string; mim
 
 @Injectable()
 export class DocumentStorage {
-  private readonly root = resolve(process.env.DOCUMENT_STORAGE_DIR || resolve(process.cwd(), 'private', 'documents'));
+  constructor(private readonly prisma: PrismaService) {}
 
   private encryptionKey(): Buffer {
-    const value = process.env.DOCUMENT_STORAGE_ENCRYPTION_KEY?.trim();
+    const value = process.env.FILE_STORAGE_ENCRYPTION_KEY?.trim();
     if (!value || !/^[a-f0-9]{64}$/i.test(value)) {
       throw new InternalServerErrorException('Secure document storage is not configured');
     }
@@ -59,8 +59,7 @@ export class DocumentStorage {
     const cipher = createCipheriv('aes-256-gcm', this.encryptionKey(), iv);
     const ciphertext = Buffer.concat([cipher.update(file.buffer), cipher.final()]);
     const payload = Buffer.concat([SIGNATURE, iv, cipher.getAuthTag(), ciphertext]);
-    await mkdir(this.root, { recursive: true, mode: 0o700 });
-    await writeFile(resolve(this.root, storageKey), payload, { flag: 'wx', mode: 0o600 });
+    await this.prisma.storedFile.create({ data: { storageKey, content: new Uint8Array(payload) } });
 
     const suppliedName = basename(file.originalname.replace(/\\/g, '/')).replace(/[\u0000-\u001f\u007f]/g, '').trim();
     const safeName = (suppliedName || `employee-document${extension}`).slice(0, 180);
@@ -70,7 +69,9 @@ export class DocumentStorage {
   async read(storageKey: string): Promise<Buffer> {
     if (!/^[0-9a-f-]{36}\.enc$/i.test(storageKey)) throw new BadRequestException('Document not found');
     try {
-      const payload = await readFile(resolve(this.root, storageKey));
+      const file = await this.prisma.storedFile.findUnique({ where: { storageKey }, select: { content: true } });
+      if (!file) throw new Error('Missing stored file');
+      const payload = Buffer.from(file.content);
       if (payload.length < SIGNATURE.length + 28 || !payload.subarray(0, SIGNATURE.length).equals(SIGNATURE)) throw new Error('Invalid encrypted document');
       const ivStart = SIGNATURE.length;
       const tagStart = ivStart + 12;
@@ -85,6 +86,6 @@ export class DocumentStorage {
 
   async remove(storageKey: string): Promise<void> {
     if (!/^[0-9a-f-]{36}\.enc$/i.test(storageKey)) return;
-    try { await unlink(resolve(this.root, storageKey)); } catch { /* cleanup is best effort */ }
+    try { await this.prisma.storedFile.deleteMany({ where: { storageKey } }); } catch { /* cleanup is best effort */ }
   }
 }

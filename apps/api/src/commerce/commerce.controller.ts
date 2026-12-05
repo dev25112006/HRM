@@ -1,6 +1,6 @@
 import { Body, Controller, Get, Headers, Param, Post, Req, Res, UnauthorizedException, UseGuards } from '@nestjs/common';
 import { IsBoolean, IsEmail, IsIn, IsInt, IsObject, IsOptional, IsString, Max, Min, MinLength } from 'class-validator';
-import { Request, Response } from 'express';
+import type { Request, Response } from 'express';
 import { Public } from '../auth/decorators/public.decorator';
 import { AuthenticatedRequest } from '../auth/auth.types';
 import { PlatformGuard } from '../platform/platform.guard';
@@ -33,6 +33,7 @@ class ProductStatusDto { @IsBoolean() isActive!: boolean }
 class PlanUpdateDto { @IsOptional() @IsString() @MinLength(2) name?: string; @IsOptional() @IsString() description?: string; @IsOptional() @IsInt() @Min(0) @Max(10000) tierRank?: number; @IsOptional() @IsBoolean() isActive?: boolean; @IsOptional() @IsObject() entitlements?: Record<string, unknown> }
 class PriceDto { @IsInt() @Min(1) @Max(2147483647) amountMinor!: number; @IsString() currency!: string; @IsIn(['MONTHLY', 'YEARLY', 'ONE_TIME']) interval!: 'MONTHLY' | 'YEARLY' | 'ONE_TIME' }
 class PaymentSessionDto { @IsString() @MinLength(32) accessToken!: string }
+class SandboxPaymentCompletionDto { @IsIn(['SUCCEEDED', 'FAILED', 'CANCELLED']) status!: 'SUCCEEDED' | 'FAILED' | 'CANCELLED' }
 
 @Controller('api/v1')
 export class CommerceController {
@@ -73,8 +74,7 @@ export class CommerceController {
     return this.commerce.processWebhook(provider, req.rawBody, timestamp, signature);
   }
 
-  @Public() @Post('sandbox/payments/:paymentId/complete') sandboxComplete(@Param('paymentId') id: string, @Body() body: { status: 'SUCCEEDED' | 'FAILED' | 'CANCELLED' }) {
-    if (!['SUCCEEDED', 'FAILED', 'CANCELLED'].includes(body?.status)) throw new UnauthorizedException('INVALID_SANDBOX_RESULT');
+  @Public() @Post('sandbox/payments/:paymentId/complete') sandboxComplete(@Param('paymentId') id: string, @Body() body: SandboxPaymentCompletionDto) {
     return this.commerce.completeSandboxPayment(id, body.status);
   }
 

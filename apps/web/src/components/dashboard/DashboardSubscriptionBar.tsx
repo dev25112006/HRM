@@ -1,7 +1,7 @@
 'use client';
 
 import { useState } from 'react';
-import { useOrganizationSubscription, useOrganizationUsage } from '@/hooks/useOrganization';
+import { useOrganizationSubscription } from '@/hooks/useOrganization';
 import { useOnboardingProgress } from '@/hooks/useOnboardingProgress';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
@@ -10,7 +10,6 @@ import { logout } from '@/lib/auth';
 
 export function DashboardSubscriptionBar() {
   const { data: subscription, isLoading, error: subscriptionError, reload } = useOrganizationSubscription();
-  const { data: usage, isLoading: usageLoading, error: usageError } = useOrganizationUsage();
   const { step, updateStep, completeOnboarding } = useOnboardingProgress();
 
   const router = useRouter()
@@ -21,7 +20,7 @@ const [isMenuOpen, setIsMenuOpen] = useState(false);
   const subscriptionInfo = subscription?.data?.subscription as 
 { status?: string; expiresAt?: string | null; plan?: { name?: string; key?: string } } | undefined;
   const planInfo = subscription?.data?.plan as { name?: string; key?: string } | undefined;
-  const usageInfo = usage?.data?.usage as { employeeCount?: number; employeeLimit?: number | null; isWithinLimit?: boolean; isActive?: boolean; trialDaysRemaining?: number } | undefined;
+  const usageInfo = subscription?.data?.usage as { employeeCount?: number; employeeLimit?: number | null; isWithinLimit?: boolean; isActive?: boolean; trialDaysRemaining?: number } | undefined;
 
   const planName = planInfo?.name;
   const planKey = planInfo?.key;
@@ -35,8 +34,8 @@ const [isMenuOpen, setIsMenuOpen] = useState(false);
   const isTrial = subscriptionInfo?.status === 'TRIALING' || subscriptionInfo?.status === 'TRIAL';
   const expired = subscriptionInfo?.status === 'EXPIRED';
 
-  if (isLoading || usageLoading) return null;
-  if (subscriptionError || usageError) return <div role="alert" className="border-b border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">Subscription status could not be loaded. <Button size="sm" variant="outline" onClick={() => void reload()}>Retry</Button></div>;
+  if (isLoading) return null;
+  if (subscriptionError) return <div role="alert" className="border-b border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">Subscription status could not be loaded. <Button size="sm" variant="outline" onClick={() => void reload()}>Retry</Button></div>;
   if (!subscriptionInfo) return null;
 
   return (

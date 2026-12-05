@@ -27,8 +27,24 @@ export class JwtAuthGuard implements CanActivate {
     if (!payload?.sid) throw new UnauthorizedException('Invalid session token');
 
     if (this.prisma && payload.sub) {
+      // Resolve account, session, and current tenant membership/role in one
+      // relational query. These checks run for every protected API request;
+      // serial round trips here dominate latency with a remote Postgres DB.
+      const now = new Date();
+      const activeMembership = {
+        organizationId: payload.orgId ?? undefined,
+        isActive: true,
+        accountAccessStatus: 'ACTIVE' as const,
+        organization: { status: 'ACTIVE' as const },
+      };
       const user = await this.prisma.user.findFirst({
-        where: { id: payload.sub, isActive: true, deletedAt: null },
+        where: {
+          id: payload.sub,
+          isActive: true,
+          deletedAt: null,
+          sessions: { some: { id: payload.sid, revokedAt: null, expiresAt: { gt: now } } },
+          ...(payload.orgId ? { memberships: { some: activeMembership } } : {}),
+        },
         select: {
           id: true,
           mustChangePassword: true,
@@ -39,9 +55,46 @@ export class JwtAuthGuard implements CanActivate {
               permissions: { select: { permission: { select: { key: true } } } },
             },
           },
+          memberships: {
+            where: activeMembership,
+            take: payload.orgId ? 1 : 0,
+            select: {
+              role: {
+                select: {
+                  key: true,
+                  scope: true,
+                  permissions: { select: { permission: { select: { key: true } } } },
+                },
+              },
+            },
+          },
         },
       });
-      if (!user) throw new UnauthorizedException('Inactive user');
+
+      if (!user) {
+        // Keep useful failure reasons on invalid sessions. This branch is cold;
+        // the successful request path above performs a single database query.
+        const account = await this.prisma.user.findFirst({
+          where: { id: payload.sub, isActive: true, deletedAt: null },
+          select: { id: true, mustChangePassword: true },
+        });
+        if (!account) throw new UnauthorizedException('Inactive user');
+        if (account.mustChangePassword) throw new ForbiddenException('PASSWORD_CHANGE_REQUIRED');
+        const session = await this.prisma.session.findFirst({
+          where: { id: payload.sid, userId: payload.sub, revokedAt: null, expiresAt: { gt: now } },
+          select: { id: true },
+        });
+        if (!session) throw new UnauthorizedException('Session revoked or expired');
+        if (payload.orgId) {
+          const blocked = await this.prisma.organizationMembership.findFirst({
+            where: { userId: payload.sub, organizationId: payload.orgId, accountAccessStatus: 'BLOCKED' },
+            select: { id: true },
+          });
+          if (blocked) throw new UnauthorizedException('ACCOUNT_BLOCKED');
+        }
+        throw new UnauthorizedException(payload.orgId ? 'Inactive organization membership' : 'Inactive platform role');
+      }
+
       if (user.mustChangePassword) throw new ForbiddenException('PASSWORD_CHANGE_REQUIRED');
       if (payload.orgId === null && (!user.platformRole || user.platformRole.scope !== 'PLATFORM')) {
         throw new UnauthorizedException('Inactive platform role');
@@ -52,52 +105,17 @@ export class JwtAuthGuard implements CanActivate {
         payload.role = user.platformRole.key;
         payload.permissions = user.platformRole.permissions.map(({ permission }) => permission.key);
       }
-    }
-
-    if (this.prisma) {
-      const session = await this.prisma.session.findFirst({
-        where: { id: payload.sid, userId: payload.sub, revokedAt: null, expiresAt: { gt: new Date() } },
-        select: { id: true },
-      });
-      if (!session) throw new UnauthorizedException('Session revoked or expired');
-    }
-
-    // Revalidate that the token's organization membership is still active.
-    // This prevents revoked/deactivated memberships from continuing to use a
-    // valid but stale access token.
-    if (this.prisma && payload.sub && payload.orgId) {
-      const membership = await this.prisma.organizationMembership.findFirst({
-        where: {
-          userId: payload.sub,
-          organizationId: payload.orgId,
-          isActive: true,
-          accountAccessStatus: 'ACTIVE',
-          organization: { status: 'ACTIVE' },
-        },
-        select: {
-          role: {
-            select: {
-              key: true,
-              scope: true,
-              permissions: { select: { permission: { select: { key: true } } } },
-            },
-          },
-        },
-      });
-      if (!membership) {
-        const blocked = await this.prisma.organizationMembership.findFirst({ where: { userId: payload.sub, organizationId: payload.orgId, accountAccessStatus: 'BLOCKED' }, select: { id: true } });
-        if (blocked) throw new UnauthorizedException('ACCOUNT_BLOCKED');
-        throw new UnauthorizedException('Inactive organization membership');
+      if (payload.orgId) {
+        const membership = user.memberships?.[0];
+        if (!membership) throw new UnauthorizedException('Inactive organization membership');
+        if (membership.role && membership.role.scope !== 'ORGANIZATION') {
+          throw new UnauthorizedException('Invalid organization role');
+        }
+        // Resolve current grants on every request, alongside session/account
+        // checks, so revoked permissions do not survive in an access token.
+        payload.role = membership.role?.key ?? null;
+        payload.permissions = membership.role?.permissions.map(({ permission }) => permission.key).filter((key) => !key.startsWith('platform.')) ?? [];
       }
-      if (membership.role && membership.role.scope !== 'ORGANIZATION') {
-        throw new UnauthorizedException('Invalid organization role');
-      }
-
-      // Tenant role grants can change before an access JWT expires. Resolve the
-      // current grants from the active membership on every request so revoked
-      // permissions do not remain effective for the rest of the token TTL.
-      payload.role = membership.role?.key ?? null;
-      payload.permissions = membership.role?.permissions.map(({ permission }) => permission.key).filter((key) => !key.startsWith('platform.')) ?? [];
     }
 
     request.user = payload;

@@ -14,7 +14,7 @@ This repository is a pnpm monorepo using a modular monolith architecture.
 
 - Node.js 20+ (tested with 24.x)
 - pnpm 10+
-- Docker Desktop (for PostgreSQL)
+- PostgreSQL 16+ (local installation or hosted database)
 
 ## Setup
 
@@ -36,13 +36,12 @@ This repository is a pnpm monorepo using a modular monolith architecture.
    Copy-Item .env.example .env
    ```
 
-   Edit `.env` and replace placeholder credentials.
+   Edit `.env` and set your Supabase `DATABASE_URL`, a `JWT_SECRET` with at least
+   32 characters, and a persistent `FILE_STORAGE_ENCRYPTION_KEY` with 64 hex
+   characters.
 
-3. Start PostgreSQL:
-
-   ```bash
-   docker compose up -d postgres
-   ```
+3. Confirm that the Supabase database host resolves and is reachable from your
+   machine. The database URL must include `sslmode=require`.
 
 4. Generate Prisma client and apply pending development migrations:
 
@@ -57,7 +56,9 @@ This repository is a pnpm monorepo using a modular monolith architecture.
    pnpm dev
    ```
 
-For separate terminals, start PostgreSQL with `pnpm db:up`, apply migrations with `pnpm db:migrate:dev`, then run `pnpm --filter @hrm/api dev` and `pnpm --filter @hrm/web dev`.
+For separate terminals, ensure PostgreSQL is running and `DATABASE_URL` points
+to the development database, apply migrations with `pnpm db:migrate:dev`, then
+run `pnpm --filter @hrm/api dev` and `pnpm --filter @hrm/web dev`.
 
    - Web: http://localhost:3000
    - API: http://localhost:4000

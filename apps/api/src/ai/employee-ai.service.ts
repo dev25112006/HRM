@@ -37,7 +37,11 @@ export class EmployeeAiService {
     recent.push(now); this.requests.set(userId, recent);
   }
 
-  private secret() { return process.env.JWT_SECRET ?? 'peoplepilot-ai-development-secret'; }
+  private secret() {
+    const secret = process.env.JWT_SECRET;
+    if (!secret || secret.length < 32) throw new Error('JWT_SECRET must be configured with at least 32 characters before signing AI actions.');
+    return secret;
+  }
 
   private sign(action: Action, user: JwtPayload) {
     const body = Buffer.from(JSON.stringify({ action, sub: user.sub, orgId: user.orgId })).toString('base64url');

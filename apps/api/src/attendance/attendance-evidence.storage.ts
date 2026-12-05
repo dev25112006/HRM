@@ -1,8 +1,8 @@
 import { BadRequestException, Injectable, InternalServerErrorException, NotFoundException } from '@nestjs/common';
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from 'node:crypto';
-import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
-import { extname, resolve } from 'node:path';
+import { extname } from 'node:path';
 import { UploadedFile } from '../common/uploaded-file';
+import { PrismaService } from '../prisma/prisma.service';
 
 const MAX_BYTES = 5 * 1024 * 1024;
 const ENCRYPTED_SIGNATURE = Buffer.from('HRMATT01');
@@ -15,11 +15,10 @@ function validImage(buffer: Buffer, mimeType: string): boolean {
 
 @Injectable()
 export class AttendanceEvidenceStorage {
-  private readonly root = resolve(process.env.ATTENDANCE_STORAGE_DIR || resolve(process.cwd(), 'private', 'attendance'));
+  constructor(private readonly prisma: PrismaService) {}
 
-  private encryptionKey(): Buffer | null {
-    const value = process.env.ATTENDANCE_STORAGE_ENCRYPTION_KEY?.trim();
-    if (!value && process.env.NODE_ENV !== 'production') return null;
+  private encryptionKey(): Buffer {
+    const value = process.env.FILE_STORAGE_ENCRYPTION_KEY?.trim();
     if (!value || !/^[a-f0-9]{64}$/i.test(value)) {
       throw new Error('Encrypted attendance evidence storage is not configured');
     }
@@ -40,8 +39,7 @@ export class AttendanceEvidenceStorage {
       const ciphertext = Buffer.concat([cipher.update(file.buffer), cipher.final()]);
       payload = Buffer.concat([ENCRYPTED_SIGNATURE, iv, cipher.getAuthTag(), ciphertext]);
     }
-    await mkdir(this.root, { recursive: true, mode: 0o700 });
-    await writeFile(resolve(this.root, name), payload, { flag: 'wx', mode: 0o600 });
+    await this.prisma.storedFile.create({ data: { storageKey: name, content: new Uint8Array(payload) } });
     return name;
   }
 
@@ -49,7 +47,9 @@ export class AttendanceEvidenceStorage {
     if (!/^[0-9a-f-]+\.(jpg|png|webp)$/i.test(name) || extname(name) !== `.${name.split('.').pop()}`) throw new NotFoundException();
     let payload: Buffer;
     try {
-      payload = await readFile(resolve(this.root, name));
+      const file = await this.prisma.storedFile.findUnique({ where: { storageKey: name }, select: { content: true } });
+      if (!file) throw new Error('Missing stored file');
+      payload = Buffer.from(file.content);
     } catch {
       throw new NotFoundException('Attendance evidence not found');
     }
@@ -71,6 +71,6 @@ export class AttendanceEvidenceStorage {
   }
 
   async remove(name: string): Promise<void> {
-    try { await unlink(resolve(this.root, name)); } catch { /* best-effort cleanup */ }
+    try { await this.prisma.storedFile.deleteMany({ where: { storageKey: name } }); } catch { /* best-effort cleanup */ }
   }
 }

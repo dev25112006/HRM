@@ -16,13 +16,16 @@ build/
 
 # Environment
 .env
+.env.*
 .env.local
-.env.*.local
 !.env.example
+!.env.*.example
 
 # Logs
 logs/
 *.log
+*.err
+*.pid
 npm-debug.log*
 pnpm-debug.log*
 yarn-debug.log*
@@ -50,6 +53,7 @@ playwright-report/
 test-results/
 
 # Misc
+.cache/
 *.pem
 
 # Local development credentials (never commit)
@@ -63,6 +67,9 @@ test-results/
 # Temporary backup files
 *.backup
 *.bak
+*.fix-backup
+*.before-drift-fix.prisma
+*.backup.prisma
 
 # Local debugging output
 /api-errors.txt
@@ -87,6 +94,17 @@ test-results/
 # Local debugging and temporary files
 /fix_dashboard.py
 /fix_layout.py
+/audit_redirects.py
+/check_migrations.py
+/fix.bat
+/fix.py
+/fix_schema.py
+/investigate.py
+/list_migrations.py
+/query
+/recruitment.module.fix.ts
+/schema_backup.prisma
+/tsc_output.txt
 /grep-err.ps1
 /ix.py
 /ix_layout.py
@@ -96,6 +114,9 @@ test-results/
 /apps/web/src/temp/
 /apps/web/src/app/contact/page.txt
 /apps/web/src/app/onboarding/wizard.page.txt
+
+# npm lock is not used in this pnpm workspace
+/package-lock.json
 
 # Protected local-only staging demo login credentials
 /apps/api/ENTERPRISE_DEMO_2_LOCAL_CREDENTIALS.md

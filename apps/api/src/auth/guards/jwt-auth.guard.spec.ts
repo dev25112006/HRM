@@ -52,7 +52,7 @@ describe('JwtAuthGuard', () => {
   it('authorizes a request with a valid access token', async () => {
     process.env.JWT_SECRET = JWT_SECRET;
     const prisma = {
-      user: { findFirst: jest.fn().mockResolvedValue({ id: 'u', platformRole: null }) },
+      user: { findFirst: jest.fn().mockResolvedValue({ id: 'u', mustChangePassword: false, platformRole: null, memberships: [{ role: { key: 'org_admin', scope: 'ORGANIZATION', permissions: [{ permission: { key: 'employees.view' } }, { permission: { key: 'platform.tenants.view' } }] } }] }) },
       session: { findFirst: jest.fn().mockResolvedValue({ id: 'session-1' }) },
       organizationMembership: {
         findFirst: jest.fn().mockResolvedValue({ role: { key: 'org_admin', scope: 'ORGANIZATION', permissions: [{ permission: { key: 'employees.view' } }, { permission: { key: 'platform.tenants.view' } }] } }),
@@ -64,47 +64,21 @@ describe('JwtAuthGuard', () => {
     );
     await expect(guard.canActivate(ctx)).resolves.toBe(true);
     expect((ctx as any)._request.user).toBeDefined();
-    expect(prisma.organizationMembership.findFirst).toHaveBeenCalledWith({
-      where: {
-        userId: 'u',
-        organizationId: 'o',
-        isActive: true,
-        accountAccessStatus: 'ACTIVE',
-        organization: { status: 'ACTIVE' },
-      },
-      select: {
-        role: {
-          select: {
-            key: true,
-              scope: true,
-            permissions: { select: { permission: { select: { key: true } } } },
-          },
-        },
-      },
-    });
+    expect(prisma.organizationMembership.findFirst).not.toHaveBeenCalled();
     expect((ctx as any)._request.user).toMatchObject({ role: 'org_admin', permissions: ['employees.view'] });
-    expect(prisma.user.findFirst).toHaveBeenCalledWith({
-      where: { id: 'u', isActive: true, deletedAt: null },
-      select: {
-        id: true,
-        mustChangePassword: true,
-        platformRole: {
-          select: {
-            key: true,
-            scope: true,
-            permissions: { select: { permission: { select: { key: true } } } },
-          },
-        },
-      },
-    });
+    expect(prisma.user.findFirst).toHaveBeenCalledTimes(1);
+    expect(prisma.user.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ sessions: { some: expect.objectContaining({ id: 'session-1', revokedAt: null }) }, memberships: { some: expect.objectContaining({ organizationId: 'o', accountAccessStatus: 'ACTIVE' }) } }),
+      select: expect.objectContaining({ memberships: expect.objectContaining({ where: expect.objectContaining({ organizationId: 'o' }) }) }),
+    }));
   });
 
   it('rejects protected requests immediately after organization membership blocking', async () => {
     process.env.JWT_SECRET = JWT_SECRET;
     const prisma = {
-      user: { findFirst: jest.fn().mockResolvedValue({ id: 'u', platformRole: null }) },
+      user: { findFirst: jest.fn().mockResolvedValueOnce(null).mockResolvedValueOnce({ id: 'u', mustChangePassword: false, platformRole: null }) },
       session: { findFirst: jest.fn().mockResolvedValue({ id: 'session-1' }) },
-      organizationMembership: { findFirst: jest.fn().mockResolvedValueOnce(null).mockResolvedValueOnce({ id: 'membership-1' }) },
+      organizationMembership: { findFirst: jest.fn().mockResolvedValue({ id: 'membership-1' }) },
     };
     const guard = buildGuard(false, prisma);
     const ctx = createContext(signJwt({ sub: 'u', email: 'a@b.c', orgId: 'o', role: 'employee', permissions: [], sid: 'session-1' }, JWT_SECRET, 60));
@@ -114,7 +88,7 @@ describe('JwtAuthGuard', () => {
   it('uses current tenant role grants instead of stale permissions embedded in the access token', async () => {
     process.env.JWT_SECRET = JWT_SECRET;
     const prisma = {
-      user: { findFirst: jest.fn().mockResolvedValue({ id: 'u', platformRole: null }) },
+      user: { findFirst: jest.fn().mockResolvedValue({ id: 'u', mustChangePassword: false, platformRole: null, memberships: [{ role: { key: 'employee', scope: 'ORGANIZATION', permissions: [{ permission: { key: 'employees.view' } }] } }] }) },
       session: { findFirst: jest.fn().mockResolvedValue({ id: 'session-1' }) },
       organizationMembership: {
         findFirst: jest.fn().mockResolvedValue({ role: { key: 'employee', scope: 'ORGANIZATION', permissions: [{ permission: { key: 'employees.view' } }] } }),
@@ -137,6 +111,7 @@ describe('JwtAuthGuard', () => {
       user: {
         findFirst: jest.fn().mockResolvedValue({
           id: 'u',
+          mustChangePassword: false,
           platformRole: { key: 'platform_auditor', scope: 'PLATFORM', permissions: [{ permission: { key: 'platform.tenants.view' } }] },
         }),
       },
@@ -157,7 +132,7 @@ describe('JwtAuthGuard', () => {
   it('rejects a token whose backing session has been revoked', async () => {
     process.env.JWT_SECRET = JWT_SECRET;
     const prisma = {
-      user: { findFirst: jest.fn().mockResolvedValue({ id: 'u', platformRole: null }) },
+      user: { findFirst: jest.fn().mockResolvedValueOnce(null).mockResolvedValueOnce({ id: 'u', mustChangePassword: false, platformRole: null }) },
       session: { findFirst: jest.fn().mockResolvedValue(null) },
       organizationMembership: { findFirst: jest.fn() },
     };
@@ -185,7 +160,7 @@ describe('JwtAuthGuard', () => {
   it('rejects an inactive organization membership', async () => {
     process.env.JWT_SECRET = JWT_SECRET;
     const prisma = {
-      user: { findFirst: jest.fn().mockResolvedValue({ id: 'u', platformRole: null }) },
+      user: { findFirst: jest.fn().mockResolvedValueOnce(null).mockResolvedValueOnce({ id: 'u', mustChangePassword: false }) },
       session: { findFirst: jest.fn().mockResolvedValue({ id: 'session-1' }) },
       organizationMembership: {
         findFirst: jest.fn().mockResolvedValue(null),
@@ -214,7 +189,7 @@ describe('JwtAuthGuard', () => {
   it('blocks normal workspace access until the temporary password is changed', async () => {
     process.env.JWT_SECRET = JWT_SECRET;
     const prisma = {
-      user: { findFirst: jest.fn().mockResolvedValue({ id: 'u', mustChangePassword: true, platformRole: null }) },
+      user: { findFirst: jest.fn().mockResolvedValue({ id: 'u', mustChangePassword: true, platformRole: null, memberships: [] }) },
       session: { findFirst: jest.fn().mockResolvedValue({ id: 'session-1' }) },
       organizationMembership: { findFirst: jest.fn() },
     };

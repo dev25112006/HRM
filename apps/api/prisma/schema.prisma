@@ -686,6 +686,12 @@ model DocumentVersion {
   @@index([employeeDocumentId, version])
 }
 
+model StoredFile {
+  storageKey String   @id
+  content    Bytes    @db.ByteA
+  createdAt  DateTime @default(now())
+}
+
 model DocumentReview {
   id                String                 @id @default(uuid())
   organizationId    String

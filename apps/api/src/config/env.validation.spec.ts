@@ -1,5 +1,4 @@
 import { validateEnv } from './env.validation';
-import { resolve } from 'node:path';
 
 const productionEnv = {
   NODE_ENV: 'production',
@@ -7,10 +6,7 @@ const productionEnv = {
   PAYMENT_PROVIDER_MODE: 'disabled',
   DATABASE_URL: 'postgresql://test:test@localhost:5432/test',
   JWT_SECRET: 'test-only-secret-value-with-at-least-32-chars',
-  DOCUMENT_STORAGE_ENCRYPTION_KEY: 'a'.repeat(64),
-  ATTENDANCE_STORAGE_ENCRYPTION_KEY: 'b'.repeat(64),
-  DOCUMENT_STORAGE_DIR: resolve('test-private-documents'),
-  ATTENDANCE_STORAGE_DIR: resolve('test-private-attendance'),
+  FILE_STORAGE_ENCRYPTION_KEY: 'a'.repeat(64),
   CORS_ORIGIN: 'https://app.example.invalid',
   AUTH_COOKIE_SAME_SITE: 'lax',
   EMAIL_PROVIDER_URL: 'https://mailer.example.invalid/send',
@@ -18,6 +14,23 @@ const productionEnv = {
 };
 
 describe('production environment security configuration', () => {
+  it('treats blank optional settings in copied env templates as unset', () => {
+    expect(() => validateEnv({
+      NODE_ENV: 'development',
+      DATABASE_URL: productionEnv.DATABASE_URL,
+      JWT_SECRET: productionEnv.JWT_SECRET,
+      AUTH_COOKIE_SAME_SITE: '',
+      FILE_STORAGE_ENCRYPTION_KEY: '',
+      EMAIL_PROVIDER_URL: '',
+      EMAIL_PROVIDER_API_KEY: '',
+      PAYU_MERCHANT_KEY: '',
+      PAYU_MERCHANT_SALT: '',
+      AI_PROVIDER_URL: '',
+      AI_PROVIDER_API_KEY: '',
+      AI_PROVIDER_MODEL: '',
+    })).not.toThrow();
+  });
+
   it('requires an explicit deployment stage and payment mode in production', () => {
     expect(() => validateEnv({ ...productionEnv, DEPLOYMENT_ENV: undefined })).toThrow('DEPLOYMENT_ENV: must explicitly identify staging or production');
     expect(() => validateEnv({ ...productionEnv, PAYMENT_PROVIDER_MODE: undefined })).toThrow('PAYMENT_PROVIDER_MODE: must be explicitly set to payu or disabled');
@@ -102,16 +115,9 @@ describe('production environment security configuration', () => {
     expect(config.AUTH_COOKIE_SAME_SITE).toBe('none');
   });
 
-  it('requires an attendance evidence encryption key in production', () => {
-    expect(() => validateEnv({ ...productionEnv, ATTENDANCE_STORAGE_ENCRYPTION_KEY: '' })).toThrow('ATTENDANCE_STORAGE_ENCRYPTION_KEY');
+  it('requires a shared encryption key for file data in production', () => {
+    expect(() => validateEnv({ ...productionEnv, FILE_STORAGE_ENCRYPTION_KEY: '' })).toThrow('FILE_STORAGE_ENCRYPTION_KEY');
   });
-
-  it.each(['DOCUMENT_STORAGE_DIR', 'ATTENDANCE_STORAGE_DIR'] as const)(
-    'requires %s to be an absolute private durable mount path in production',
-    (field) => {
-      expect(() => validateEnv({ ...productionEnv, [field]: 'relative/storage/path' })).toThrow(`${field}: must be an absolute path`);
-    },
-  );
 
   it.each(['PUBLIC_APP_URL', 'EMAIL_PROVIDER_URL', 'PAYU_SUCCESS_URL', 'PAYU_FAILURE_URL'] as const)(
     'requires %s to use HTTPS in production',
