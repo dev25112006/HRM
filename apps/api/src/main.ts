@@ -72,7 +72,9 @@ async function bootstrap() {
     }),
   );
 
-  const port = Number(process.env.PORT ?? process.env.API_PORT ?? 4000);
+  // In the single-service Render deployment, PORT belongs to Next.js and the
+  // API stays on its private loopback port behind the web server proxy.
+  const port = Number(process.env.API_PORT ?? process.env.PORT ?? 4000);
   await app.listen(port, process.env.API_HOST ?? '0.0.0.0');
   console.log(`HRM API listening on port ${port}`);
 }

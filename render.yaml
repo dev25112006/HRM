@@ -1,0 +1,45 @@
+services:
+  - type: web
+    name: peoplepilot-hrm-single
+    runtime: node
+    plan: starter
+    region: singapore
+    branch: main
+    buildCommand: corepack enable && pnpm install --frozen-lockfile && pnpm build
+    preDeployCommand: pnpm --filter @hrm/api prisma:migrate:deploy
+    startCommand: node apps/web/server.cjs
+    healthCheckPath: /health
+    autoDeployTrigger: commit
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DEPLOYMENT_ENV
+        value: production
+      - key: PAYMENT_PROVIDER_MODE
+        value: disabled
+      - key: PAYU_ENV
+        value: test
+      - key: AUTH_COOKIE_SAME_SITE
+        value: lax
+      - key: API_HOST
+        value: 127.0.0.1
+      - key: API_PORT
+        value: 4000
+      - key: CORS_ORIGIN
+        value: https://peoplepilot-hrm-single.onrender.com
+      - key: PUBLIC_APP_URL
+        value: https://peoplepilot-hrm-single.onrender.com
+      - key: NEXT_PUBLIC_URL
+        value: https://peoplepilot-hrm-single.onrender.com
+      - key: NEXT_PUBLIC_API_BASE_URL
+        value: https://peoplepilot-hrm-single.onrender.com/backend
+      - key: DATABASE_URL
+        sync: false
+      - key: JWT_SECRET
+        sync: false
+      - key: FILE_STORAGE_ENCRYPTION_KEY
+        sync: false
+      - key: EMAIL_PROVIDER_URL
+        sync: false
+      - key: EMAIL_PROVIDER_API_KEY
+        sync: false

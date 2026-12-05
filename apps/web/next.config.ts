@@ -14,9 +14,9 @@ const nextConfig = (phase: string): NextConfig => {
     }
     try {
       const apiUrl = new URL(configuredApiUrl);
-      if (apiUrl.protocol !== 'https:' || apiUrl.username || apiUrl.password || apiUrl.pathname !== '/' || apiUrl.search || apiUrl.hash) throw new Error();
+      if (apiUrl.protocol !== 'https:' || apiUrl.username || apiUrl.password || !['/', '/backend'].includes(apiUrl.pathname) || apiUrl.search || apiUrl.hash) throw new Error();
     } catch {
-      throw new Error('NEXT_PUBLIC_API_BASE_URL must be an HTTPS API origin without credentials, path, query, or fragment for production builds.');
+      throw new Error('NEXT_PUBLIC_API_BASE_URL must be an HTTPS origin, optionally ending in /backend for a single-service deployment.');
     }
     try {
       const appUrl = new URL(configuredAppUrl);

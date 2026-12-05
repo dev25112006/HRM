@@ -92,6 +92,16 @@ Do not run migrations from API instance startup. Production releases must run `p
 
 See `docs/` for project overview, requirements discovery, architecture, implementation plan, and decisions.
 
+## Deploy as one Render web service
+
+The repository includes `render.yaml` for a single Render web service. The Next.js server listens on Render's `PORT`; `/backend/*` and Socket.IO traffic are proxied to the Nest API on private loopback port `4000`.
+
+1. In Render, choose **New → Blueprint** and connect `dev25112006/HRM` on the `main` branch.
+2. Set the prompted `DATABASE_URL`, `JWT_SECRET`, `FILE_STORAGE_ENCRYPTION_KEY`, `EMAIL_PROVIDER_URL`, and `EMAIL_PROVIDER_API_KEY` values in Render. Generate a 32-byte JWT secret with `openssl rand -hex 32` and a 32-byte file encryption key with `openssl rand -hex 32`.
+3. Create the Blueprint service. Render installs dependencies, builds the shared package/API/web app, applies committed Prisma migrations before deployment, and starts the combined web/API process.
+
+The Blueprint expects the service URL `https://peoplepilot-hrm-single.onrender.com`. If Render assigns a different URL, update `CORS_ORIGIN`, `PUBLIC_APP_URL`, `NEXT_PUBLIC_URL`, and `NEXT_PUBLIC_API_BASE_URL` in the Blueprint and service settings, then redeploy. Keep `DATABASE_URL` on the existing Supabase database; the Blueprint does not create or replace the database.
+
 ## Status
 
 Initial foundation only. No production authentication, payroll, attendance rules, employee CRUD, or complex workflows are implemented yet.

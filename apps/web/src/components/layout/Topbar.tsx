@@ -13,6 +13,7 @@ import Link from 'next/link';
 
 type StoredNotification = { id: string; title: string; message: string; eventType: string; createdAt: string; readAt: string | null; relatedEntityType?: string | null; relatedEntityId?: string | null };
 const API = process.env.NEXT_PUBLIC_API_BASE_URL?.replace(/\/$/, '') ?? 'http://localhost:4000';
+const API_SOCKET_PATH = API.endsWith('/backend') ? '/backend/socket.io' : '/socket.io';
 
 export function Topbar({
   onMenuClick,
@@ -39,7 +40,7 @@ export function Topbar({
   useEffect(() => {
     void loadNotifications();
     if (!user?.organization) return;
-    const socket: Socket = io(`${API}/notifications`, { withCredentials: true, transports: ['websocket', 'polling'], reconnection: true });
+    const socket: Socket = io(new URL('/notifications', API).toString(), { path: API_SOCKET_PATH, withCredentials: true, transports: ['websocket', 'polling'], reconnection: true });
     socket.on('connect', () => void loadNotifications());
     socket.on('notification', (item: StoredNotification) => {
       setNotifications((current) => current.some((n) => n.id === item.id) ? current : [item, ...current].slice(0, 100));
