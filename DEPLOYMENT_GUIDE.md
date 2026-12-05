@@ -23,10 +23,10 @@ Required production settings include:
 - `CORS_ORIGIN` - Exact frontend origin(s), comma-separated
 - `NEXT_PUBLIC_API_BASE_URL` and `PUBLIC_APP_URL` - Public API and frontend origins
 
-The API supports an optional provider-independent email relay via
-`EMAIL_PROVIDER_URL` and `EMAIL_PROVIDER_API_KEY`. Password reset and
-provisioning welcome email delivery use this relay. Configure and verify a
-reachable provider before relying on email-dependent workflows.
+Production email uses Resend. Set `EMAIL_PROVIDER_API_KEY` to a secret API key
+and `EMAIL_FROM` to a sender on a domain verified in Resend (for example,
+`People Pilot <no-reply@example.com>`). Password reset and provisioning
+welcome emails use this configuration.
 
 ### Demo accounts
 
@@ -172,10 +172,10 @@ integration workaround.
 
 ### 7. Email Provider
 
-Email delivery uses the configured provider-independent HTTP relay. Set
-`EMAIL_PROVIDER_URL` and `EMAIL_PROVIDER_API_KEY`, then verify delivery from a
-non-production environment. Without these settings, password reset delivery
-and other email-dependent workflows are not production-ready.
+Email delivery uses Resend's email API. Add the Resend API key as
+`EMAIL_PROVIDER_API_KEY`, and set `EMAIL_FROM` to an address on a verified
+Resend domain. Verify delivery before relying on password reset and welcome
+email workflows.
 
 ### 8. Payment Gateway
 

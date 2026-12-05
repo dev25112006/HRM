@@ -23,6 +23,7 @@ import {
 const ACCESS_TTL = 15 * 60;
 const REFRESH_TTL = 7 * 24 * 60 * 60;
 const DEMO_ORGANIZATION_SLUG = 'hrm-demo';
+const RESEND_EMAILS_ENDPOINT = 'https://api.resend.com/emails';
 
 const DEMO_ROLE_EMAIL_ENV: Record<string, string> = {
   platform_admin: 'DEMO_PLATFORM_ADMIN_EMAIL',
@@ -42,11 +43,11 @@ export class AuthService {
   async requestPasswordReset(email: string, meta: { ipAddress?: string; userAgent?: string } = {}) {
     const normalizedEmail = email.trim().toLowerCase();
     const user = await this.prisma.user.findUnique({ where: { email: normalizedEmail }, select: { id: true, email: true, isActive: true, deletedAt: true, passwordHash: true } });
-    const endpoint = process.env.EMAIL_PROVIDER_URL;
     const apiKey = process.env.EMAIL_PROVIDER_API_KEY;
+    const from = process.env.EMAIL_FROM;
     const appUrl = process.env.PUBLIC_APP_URL ?? (process.env.NODE_ENV === 'production' ? undefined : 'http://localhost:3000');
-    if (!user || !user.isActive || user.deletedAt || !user.passwordHash || !endpoint || !apiKey || !appUrl) {
-      if (user && user.isActive && !user.deletedAt && user.passwordHash && (!endpoint || !apiKey || !appUrl)) this.logger.warn('Password reset email delivery is not configured');
+    if (!user || !user.isActive || user.deletedAt || !user.passwordHash || !apiKey || !from || !appUrl) {
+      if (user && user.isActive && !user.deletedAt && user.passwordHash && (!apiKey || !from || !appUrl)) this.logger.warn('Password reset email delivery is not configured');
       return { accepted: true };
     }
 
@@ -65,7 +66,7 @@ export class AuthService {
     // the frontend HTTP request, proxy logs, or Referer headers.
     const resetUrl = `${baseUrl}/reset-password#token=${encodeURIComponent(rawToken)}`;
     try {
-      const response = await fetch(endpoint, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${apiKey}` }, body: JSON.stringify({ to: user.email, subject: 'Reset your People Pilot password', text: `Use this one-time link to set a new password. It expires in 60 minutes: ${resetUrl}` }), signal: AbortSignal.timeout(10000) });
+      const response = await fetch(RESEND_EMAILS_ENDPOINT, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${apiKey}` }, body: JSON.stringify({ from, to: user.email, subject: 'Reset your People Pilot password', text: `Use this one-time link to set a new password. It expires in 60 minutes: ${resetUrl}` }), signal: AbortSignal.timeout(10000) });
       if (!response.ok) throw new Error('EMAIL_PROVIDER_REJECTED');
     } catch {
       await this.prisma.$executeRaw(Prisma.sql`UPDATE "PasswordResetToken" SET "usedAt" = NOW() WHERE "id" = ${tokenId} AND "usedAt" IS NULL`);

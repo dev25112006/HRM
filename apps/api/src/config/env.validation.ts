@@ -30,22 +30,23 @@ const envSchema = z.object({
   PUBLIC_APP_URL: optional(z.string().url()),
   OUTBOX_POLL_INTERVAL_MS: z.coerce.number().int().min(500).max(60000).default(3000),
   PAYMENT_GRACE_PERIOD_DAYS: z.coerce.number().int().min(0).max(30).default(7),
-  EMAIL_PROVIDER_URL: optional(z.string().url()),
   EMAIL_PROVIDER_API_KEY: optional(z.string().min(1)),
+  EMAIL_FROM: optional(z.string().min(3).max(254).refine((value) => !/[\r\n]/.test(value), 'must not contain line breaks')),
   FILE_STORAGE_ENCRYPTION_KEY: optional(z.string().regex(/^[a-fA-F0-9]{64}$/, 'must be 64 hex characters')),
   DOCUMENT_MAX_FILE_SIZE_MB: z.coerce.number().int().min(1).max(50).default(5),
   AI_PROVIDER_URL: optional(z.string().url()),
   AI_PROVIDER_API_KEY: optional(z.string().min(1)),
   AI_PROVIDER_MODEL: optional(z.string().min(1)),
 }).superRefine((env, context) => {
-  const hasEmailProviderUrl = Boolean(env.EMAIL_PROVIDER_URL);
   const hasEmailProviderKey = Boolean(env.EMAIL_PROVIDER_API_KEY);
-  if (hasEmailProviderUrl !== hasEmailProviderKey) {
-    const missingField = hasEmailProviderUrl ? 'EMAIL_PROVIDER_API_KEY' : 'EMAIL_PROVIDER_URL';
-    context.addIssue({ code: z.ZodIssueCode.custom, path: [missingField], message: 'must be configured together with the other email provider setting' });
+  const hasEmailFrom = Boolean(env.EMAIL_FROM);
+  const emailSettingsCount = Number(hasEmailProviderKey) + Number(hasEmailFrom);
+  if (emailSettingsCount === 1) {
+    const missingField = !hasEmailProviderKey ? 'EMAIL_PROVIDER_API_KEY' : 'EMAIL_FROM';
+    context.addIssue({ code: z.ZodIssueCode.custom, path: [missingField], message: 'must be configured together with the other Resend setting' });
   }
-  if (env.NODE_ENV === 'production' && (!hasEmailProviderUrl || !hasEmailProviderKey)) {
-    context.addIssue({ code: z.ZodIssueCode.custom, path: ['EMAIL_PROVIDER_URL'], message: 'EMAIL_PROVIDER_URL and EMAIL_PROVIDER_API_KEY are required in production for email delivery' });
+  if (env.NODE_ENV === 'production' && (!hasEmailProviderKey || !hasEmailFrom)) {
+    context.addIssue({ code: z.ZodIssueCode.custom, path: ['EMAIL_PROVIDER_API_KEY'], message: 'EMAIL_PROVIDER_API_KEY and EMAIL_FROM are required in production for Resend email delivery' });
   }
   if (env.PAYU_ENV === 'production' && env.NODE_ENV !== 'production') {
     context.addIssue({ code: z.ZodIssueCode.custom, path: ['PAYU_ENV'], message: 'production PayU endpoints can only be used when NODE_ENV=production' });
@@ -107,7 +108,7 @@ export function validateEnv(env: NodeJS.ProcessEnv): Env {
     })) {
       throw new Error('Invalid environment configuration: production CORS_ORIGIN values must be exact HTTPS origins without paths or wildcards');
     }
-    for (const field of ['PUBLIC_APP_URL', 'EMAIL_PROVIDER_URL', 'PAYU_SUCCESS_URL', 'PAYU_FAILURE_URL'] as const) {
+    for (const field of ['PUBLIC_APP_URL', 'PAYU_SUCCESS_URL', 'PAYU_FAILURE_URL'] as const) {
       const value = result.data[field];
       if (!value) continue;
       try {

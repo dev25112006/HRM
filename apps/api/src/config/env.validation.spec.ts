@@ -9,8 +9,8 @@ const productionEnv = {
   FILE_STORAGE_ENCRYPTION_KEY: 'a'.repeat(64),
   CORS_ORIGIN: 'https://app.example.invalid',
   AUTH_COOKIE_SAME_SITE: 'lax',
-  EMAIL_PROVIDER_URL: 'https://mailer.example.invalid/send',
   EMAIL_PROVIDER_API_KEY: 'test-only-provider-key',
+  EMAIL_FROM: 'People Pilot <no-reply@example.invalid>',
 };
 
 describe('production environment security configuration', () => {
@@ -21,8 +21,8 @@ describe('production environment security configuration', () => {
       JWT_SECRET: productionEnv.JWT_SECRET,
       AUTH_COOKIE_SAME_SITE: '',
       FILE_STORAGE_ENCRYPTION_KEY: '',
-      EMAIL_PROVIDER_URL: '',
       EMAIL_PROVIDER_API_KEY: '',
+      EMAIL_FROM: '',
       PAYU_MERCHANT_KEY: '',
       PAYU_MERCHANT_SALT: '',
       AI_PROVIDER_URL: '',
@@ -46,8 +46,8 @@ describe('production environment security configuration', () => {
   });
 
   it('requires a complete email provider configuration in production', () => {
-    expect(() => validateEnv({ ...productionEnv, EMAIL_PROVIDER_URL: undefined })).toThrow('EMAIL_PROVIDER_URL and EMAIL_PROVIDER_API_KEY are required in production');
-    expect(() => validateEnv({ ...productionEnv, EMAIL_PROVIDER_API_KEY: undefined })).toThrow('EMAIL_PROVIDER_URL and EMAIL_PROVIDER_API_KEY are required in production');
+    expect(() => validateEnv({ ...productionEnv, EMAIL_PROVIDER_API_KEY: undefined })).toThrow('EMAIL_PROVIDER_API_KEY and EMAIL_FROM are required in production for Resend email delivery');
+    expect(() => validateEnv({ ...productionEnv, EMAIL_FROM: undefined })).toThrow('EMAIL_PROVIDER_API_KEY and EMAIL_FROM are required in production for Resend email delivery');
   });
 
   it('rejects a production PayU environment outside production', () => {
@@ -85,8 +85,12 @@ describe('production environment security configuration', () => {
       NODE_ENV: 'development',
       DATABASE_URL: productionEnv.DATABASE_URL,
       JWT_SECRET: productionEnv.JWT_SECRET,
-      EMAIL_PROVIDER_URL: 'https://mailer.example.invalid/send',
+      EMAIL_FROM: 'People Pilot <no-reply@example.invalid>',
     })).toThrow('EMAIL_PROVIDER_API_KEY: must be configured together');
+  });
+
+  it('rejects sender values with header injection newlines', () => {
+    expect(() => validateEnv({ ...productionEnv, EMAIL_FROM: `People Pilot <sender@example.invalid>${String.fromCharCode(13, 10)}Bcc: attacker@example.invalid` })).toThrow('EMAIL_FROM: must not contain line breaks');
   });
 
   it('requires an explicitly configured production CORS allowlist', () => {
@@ -119,14 +123,11 @@ describe('production environment security configuration', () => {
     expect(() => validateEnv({ ...productionEnv, FILE_STORAGE_ENCRYPTION_KEY: '' })).toThrow('FILE_STORAGE_ENCRYPTION_KEY');
   });
 
-  it.each(['PUBLIC_APP_URL', 'EMAIL_PROVIDER_URL', 'PAYU_SUCCESS_URL', 'PAYU_FAILURE_URL'] as const)(
+  it.each(['PUBLIC_APP_URL', 'PAYU_SUCCESS_URL', 'PAYU_FAILURE_URL'] as const)(
     'requires %s to use HTTPS in production',
     (field) => {
       expect(() => validateEnv({ ...productionEnv, [field]: 'http://provider.example.invalid/path' })).toThrow(`${field} must use HTTPS`);
     },
   );
 
-  it('rejects embedded credentials in a production provider URL', () => {
-    expect(() => validateEnv({ ...productionEnv, EMAIL_PROVIDER_URL: 'https://user:password@mailer.example.invalid/api' })).toThrow('EMAIL_PROVIDER_URL must use HTTPS and must not contain embedded credentials');
-  });
 });
