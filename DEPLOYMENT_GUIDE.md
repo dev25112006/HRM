@@ -120,8 +120,8 @@ pnpm install
 # Build the production bundle
 pnpm build
 
-# Start the server
-node dist/main
+# Start the API from apps/api
+node dist/src/main.js
 ```
 
 For this pnpm monorepo:

@@ -5,8 +5,8 @@
   "scripts": {
     "build": "node scripts/prisma.cjs generate-if-needed && nest build",
     "dev": "node scripts/dev-watch.cjs",
-    "start": "node dist/main",
-    "start:prod": "node dist/main",
+    "start": "node dist/src/main.js",
+    "start:prod": "node dist/src/main.js",
     "lint": "eslint \"src/**/*.ts\" --cache --cache-location .cache/eslint/api",
     "typecheck": "tsc -p tsconfig.build.json --noEmit",
     "test": "jest",

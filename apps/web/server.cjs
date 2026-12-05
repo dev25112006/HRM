@@ -17,7 +17,7 @@ if (!Number.isInteger(webPort) || webPort < 1 || webPort > 65535) {
   throw new Error('PORT must be a valid TCP port.');
 }
 
-const api = spawn(process.execPath, [path.join(root, 'apps/api/dist/main.js')], {
+const api = spawn(process.execPath, [path.join(root, 'apps/api/dist/src/main.js')], {
   cwd: root,
   env: { ...process.env, API_HOST: apiHost, API_PORT: String(apiPort) },
   stdio: 'inherit',
