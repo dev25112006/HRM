@@ -5,7 +5,7 @@ services:
     plan: starter
     region: singapore
     branch: main
-    buildCommand: corepack enable && pnpm install --frozen-lockfile && pnpm build
+    buildCommand: pnpm install --frozen-lockfile && pnpm build
     preDeployCommand: pnpm --filter @hrm/api prisma:migrate:deploy
     startCommand: node apps/web/server.cjs
     healthCheckPath: /health
